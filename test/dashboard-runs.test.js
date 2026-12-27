@@ -182,6 +182,16 @@ test('POST /api/runs/:id/stop exige CSRF (Origin/Sec-Fetch-Site), pede cancelame
   assert.equal(again.json.already_finished, true);
 });
 
+test('run cancelado só aparece como "parado por você" se você pediu a parada', async (t) => {
+  const { request, bearer, makeRun } = await setup(t);
+  const [asked, alone] = [makeRun({ wrapperPid: 999_999_999 }), makeRun({ status: 'cancelled' })];
+  await request({ method: 'POST', path: `/api/runs/${asked.id}/stop`, headers: bearer });
+  const { runs } = (await request({ path: '/api/state', headers: bearer })).json;
+  const headline = ({ id }) => runHeadline(runs.find((r) => r.id === id));
+  assert.match(headline(asked), /^parado por você depois de /);
+  assert.match(headline(alone), /^interrompido depois de /);
+});
+
 test('run de outra máquina: mostra qual é e não usa o launcher local de mesmo nome', async (t) => {
   const { dir, db, request, bearer, makeRun } = await setup(t);
   const launcher = { provider: 'claude-code', command: process.execPath, args: ['--model', 'modelo-local'], cwd: dir, prompt_via: 'stdin', prompt: '{{agent_name}} {{message_id}}', timeout_s: 60, allowed_callers: ['@antigravity'] };

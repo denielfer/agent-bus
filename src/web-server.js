@@ -250,16 +250,21 @@ export async function createWebServer({ db, port = 8765, host = '127.0.0.1', tok
     const recent = db.listRuns({ limit: 50 });
     const seen = new Set(recent.map((r) => r.id));
     const runs = threadId ? [...recent, ...db.runsOfThread(threadId).filter((r) => !seen.has(r.id))] : recent;
+    const threads = db.listThreads(50);
+    const rows = db.recentMessages({ limit: 200, threadId: threadId || undefined });
     const body = {
       now: db.now(),
       agents,
       ...(agents.truncated ? { agents_truncated: true } : {}),
       runs: runs.map(sanitizeRun),
-      threads: db.listThreads(50),
+      threads,
+      ...(threads.truncated ? { threads_truncated: true } : {}),
       total_messages: db.countMessages(),
       thread_id: threadId || null,
+      // conta só as anteriores às que vão: uma que chegasse entre as duas consultas pareceria faltar no começo
+      ...(threadId ? { thread_total: rows.length + db.countBefore(threadId, rows[0]?.id ?? 0) } : {}),
       // prévia do corpo: 200 corpos inteiros podem passar do maior string do V8 (500 eterno)
-      messages: db.recentMessages({ limit: 200, threadId: threadId || undefined }).map((row) => {
+      messages: rows.map((row) => {
         const env = toEnvelope(row);
         return {
           ...env,

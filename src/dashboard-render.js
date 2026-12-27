@@ -114,6 +114,10 @@ export function renderConversation(doc, thread, runs = [], { selected = false, n
   return a;
 }
 
+/** Avisos do que ficou de fora da lista e da conversa aberta, pelo estado que o servidor mandou. '' = nada a avisar. */
+export const listHint = ({ threads, threads_truncated: isCut }) => (isCut ? `A lista mostra só ${threads.length} conversas; há mais.` : '');
+export const feedHint = ({ messages, thread_total: total }) => (total > messages.length ? `Mostrando as ${messages.length} mensagens mais recentes de ${total.toLocaleString('pt-BR')}.` : '');
+
 // ---------- agentes ----------
 
 const AGENT_STATUS = { online: 'conectado', waiting: 'esperando resposta', offline: 'desconectado' };
@@ -270,7 +274,9 @@ export function runHeadline(run, now = Date.now()) {
   const start = run.started_at || run.created_at;
   if (isActive(run)) return run.cancel_requested_at ? 'parando…' : `trabalhando há ${elapsed(start, now)}`;
   const took = formatDuration(Math.max(0, (run.ended_at || start) - start));
-  return { failed: `falhou depois de ${took}`, timeout: `parou no limite de tempo, ${took}`, cancelled: `parado por você depois de ${took}` }[run.status] ?? `trabalhou por ${took}`;
+  // sem pedido de parada, foi um sinal do sistema (no Linux e no macOS, ao desligar a máquina)
+  const stopped = run.cancel_requested_at ? 'parado por você' : 'interrompido';
+  return { failed: `falhou depois de ${took}`, timeout: `parou no limite de tempo, ${took}`, cancelled: `${stopped} depois de ${took}` }[run.status] ?? `trabalhou por ${took}`;
 }
 
 /** Aviso no bloco: por que está vazio, ou o que falta nele. '' = nada a avisar. */

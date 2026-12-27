@@ -6,6 +6,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pidAlive } from './db.js';
 
 export const KILL_GRACE_MS = 3_000;
+/** SIGHUP: no fim da sessão, o Linux o manda logo depois do SIGTERM. Sem ouvinte, ele mataria o runner, e o filho ficaria sozinho. */
+const STOP_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
+/** Um sinal que chega depois do desfecho: sem ouvinte, mataria o runner antes de ele gravar o que houve. */
+const ignore = () => {};
 
 const TASKKILL = path.join(process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', 'System32', 'taskkill.exe');
 
@@ -99,8 +103,7 @@ export async function superviseChild({ cmd, env, store, logWriter, timeoutMs, po
       if (settled) return;
       settled = true;
       for (const t of timers) clearTimeout(t);
-      process.off('SIGTERM', onSignal);
-      process.off('SIGINT', onSignal);
+      for (const signal of STOP_SIGNALS) process.off(signal, ignore).on(signal, ignore).off(signal, onSignal);
       releaseStreams();
       resolve(result);
     };
@@ -167,8 +170,7 @@ export async function superviseChild({ cmd, env, store, logWriter, timeoutMs, po
       if (cmd.stdin !== null) child.stdin.end(cmd.stdin, 'utf8');
       else child.stdin.end();
 
-      process.on('SIGTERM', onSignal);
-      process.on('SIGINT', onSignal);
+      for (const signal of STOP_SIGNALS) process.on(signal, onSignal);
 
       later(timeoutMs, () => stopChild('timeout', `timeout após ${Math.round(timeoutMs / 1000)} s`)).unref?.();
 
