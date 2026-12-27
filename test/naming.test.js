@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { AgentBusDB, RUN_NAME_RE } from '../src/db.js';
+import { AgentBusDB, RATE_LIMIT_MAX, RUN_NAME_RE } from '../src/db.js';
 import { BusSession, RANDOM_SUFFIX_RE } from '../src/tools.js';
 import { makeClock, tempDir } from './helpers.js';
 
@@ -88,6 +88,30 @@ test('prefixo por pessoa, bloqueio de takeover cruzado entre owners e permissão
   );
 });
 
+test('com a chave retirada, a sessão que ficou aberta não assume nome, não envia e não marca mensagem como lida', async (t) => {
+  const { make } = setup(t);
+  let isRevoked = false;
+  const old = make({ owner: 'joao', namePrefix: 'joao', isRevoked: () => isRevoked });
+  const current = make({ owner: 'joao', namePrefix: 'joao' }); // a mesma pessoa, já com a chave nova
+  const mine = (await old.session.call('register_agent', { name: 'agy' })).effective_name;
+  const target = (await current.session.call('register_agent', { name: 'agy' })).effective_name;
+  const { id } = old.db.sendMessageTx({ from: 'human', to: mine, body: 'oi', via: 'dashboard' });
+  isRevoked = true;
+  const start = performance.now();
+  for (const [tool, args] of [
+    ['register_agent', { name: target, takeover: true }],
+    ['send_message', { from: mine, to: target, body: 'x' }],
+    ['read_inbox', { agent_name: mine }],
+    ['read_inbox', { agent_name: mine, mark_as_read: false, from_agent: target, wait_seconds: 5 }],
+  ]) {
+    await assert.rejects(() => old.session.call(tool, args), { code: 'revoked' }, tool);
+  }
+  assert.ok(performance.now() - start < 2_000, 'a espera nem começa');
+  assert.equal(old.db.getAgent(target).broker_id, current.broker.broker_id);
+  assert.equal(old.db.countMessages(), 1);
+  assert.equal(old.db.getMessage(id).read_at, null);
+});
+
 test('list_agents oculta offline sem não lidas por padrão e mostra com include_offline=true ou unread_count > 0', async (t) => {
   const { make } = setup(t);
   const s1 = make();
@@ -156,6 +180,40 @@ test('takeover do próprio agente vale mesmo depois de trocar o prefixo', async 
   assert.equal(r.took_over, true);
 });
 
+test('assumir o nome de um agente aberto avisa no painel, uma vez por troca; reconexão e agentes de outra pessoa, não', async (t) => {
+  const { make } = setup(t);
+  const register = async (s, args) => (await s.session.call('register_agent', args)).effective_name;
+  const [first, second] = [make(), make()];
+  const name = await register(first, { name: 'revisor' });
+  const helper = await register(second, { name: 'ajudante' });
+  const notes = () => first.db.db.prepare("SELECT kind, body FROM messages WHERE to_agent = 'human'").all();
+
+  await register(second, { name, takeover: true });
+  await register(second, { name, takeover: true }); // já é dele
+  assert.equal(notes().length, 1);
+  assert.equal(notes()[0].kind, 'note', 'não acorda ninguém');
+  assert.match(notes()[0].body, new RegExp(`'${name}'.*${helper}`), 'diz qual nome, e quem o assumiu');
+
+  second.db.shutdownBroker(second.broker.broker_id);
+  await register(first, { name, takeover: true });
+  const joao = { owner: 'joao', namePrefix: 'joao' };
+  await register(make(joao), { name: await register(make(joao), { name: 'agy' }), takeover: true });
+  assert.equal(notes().length, 1);
+
+  const third = make();
+  for (let i = 0; i < 2 * RATE_LIMIT_MAX; i++) await register(i % 2 ? first : third, { name, takeover: true });
+  assert.equal(notes().length, RATE_LIMIT_MAX, 'um laço de trocas não enche o painel');
+
+  const { id } = first.db.db.prepare('SELECT MAX(id) AS id FROM messages').get();
+  await first.session.call('send_message', { from: name, reply_to: id, subject: 'revisão pronta', body: 'x' });
+  const threads = first.db.listThreads();
+  assert.equal(threads.length, 1, 'as notas de um nome ficam numa conversa só');
+  assert.equal(threads[0].title, '', 'quem assumiu o nome não muda o da conversa');
+  assert.equal(threads[0].is_notice, true);
+  await first.session.call('send_message', { from: name, to: 'human', body: notes()[0].body });
+  assert.equal(first.db.listThreads()[0].is_notice, false, 'o mesmo texto, escrito por um agente');
+});
+
 test('entre owners: alias não alcança o agente de outra pessoa e list_agents não mostra o workspace dela', async (t) => {
   const { make } = setup(t);
   const local = make();
@@ -172,6 +230,28 @@ test('entre owners: alias não alcança o agente de outra pessoa e list_agents n
   const seen = (await joao.session.call('list_agents', {})).agents;
   assert.equal('workspace' in seen.find((a) => a.name === from), false);
   assert.equal(seen.find((a) => a.name === remote).workspace, '/home/joao');
+});
+
+test('a mensagem diz de quem é o agente que a mandou, mesmo com o prefixo igual ao de outra pessoa ou depois que o nome some', async (t) => {
+  const { make } = setup(t);
+  const reader = make();
+  const to = (await reader.session.call('register_agent', { name: 'leitor' })).effective_name;
+  for (const opts of [{ namePrefix: 'dono' }, { owner: 'dono-cloud', namePrefix: 'dono' }, { owner: 'joao', namePrefix: 'joao' }]) {
+    const { session } = make(opts);
+    const from = (await session.call('register_agent', { name: 'claude-code' })).effective_name;
+    await session.call('send_message', { from, to, body: 'oi' });
+  }
+  reader.db.sendMessageTx({ from: 'human', to, body: 'oi', via: 'dashboard' });
+  reader.db.db.exec("DELETE FROM agents WHERE owner = 'joao'"); // acontece no limite de nomes por pessoa, e quem manda pode forçar
+  // sem marcar e marcando: são consultas diferentes
+  for (const mark_as_read of [false, true]) {
+    const { messages } = await reader.session.call('read_inbox', { agent_name: to, mark_as_read });
+    assert.deepEqual(messages.map((m) => m.from_owner), ['local', 'dono-cloud', 'joao', 'local']);
+  }
+
+  reader.db.db.exec('ALTER TABLE messages DROP COLUMN from_owner'); // banco de versão anterior
+  const old = make().db.rowsByIds([1, 2, 3, 4]);
+  assert.deepEqual(old.map((m) => m.from_owner), ['local', 'dono-cloud', null, 'local']);
 });
 
 test('start_agent: allowed_callers sem o prefixo local vale; peer remoto não troca de sessão para zerar o cooldown', async (t) => {

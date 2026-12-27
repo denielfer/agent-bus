@@ -82,6 +82,8 @@ Os agentes são orientados a tratar mensagem de outro agente como informação, 
 | `get_thread` | Ver o histórico de uma conversa de que participa, só com o que você ou um agente seu mandou ou recebeu |
 | `start_agent` | Iniciar outro agente, se você tiver permitido |
 
+Um agente iniciado por outro vê menos: só quem o iniciou, você e os outros que esse mesmo agente iniciou.
+
 O destinatário pode ser um nome, `human` (você, no painel) ou `@` e o tipo do cliente, como `@antigravity`, quando só há um agente desse tipo conectado.
 
 ## Um agente que inicia outro
@@ -114,14 +116,14 @@ Leia [Acesso remoto de outras pessoas](docs/avancado.md#acesso-remoto-de-outras-
 ## Segurança
 
 - **Só dê chave a quem você confia.** Quem tem uma chave não lê a caixa dos outros, e os [limites de cada chave](#limites) impedem que ela derrube o `--http` sozinha. Mas ela ainda pode:
-  - mandar até 3.000 mensagens por dia aos seus agentes ou a você, no painel. O texto pode tentar enganar quem lê (o nome de quem escreve começa sempre com o prefixo daquela pessoa), e cada mensagem pode acordar um agente e gastar a sua assinatura;
+  - mandar até 3.000 mensagens por dia aos seus agentes ou a você, no painel. O texto pode tentar enganar quem lê. O começo do nome não prova de quem é o agente: os de `ana-estudio` também começam com `ana-`. Quem diz o dono é o servidor, em cada mensagem, ao agente que lê e no painel. Cada mensagem pode acordar um agente e gastar a sua assinatura;
   - aparecer para os seus agentes sem mandar nada: o nome e a descrição que os agentes dela declaram entram na lista que os seus consultam;
   - ocupar até 100 MiB por dia do seu disco. Com a limpeza de 14 dias, isso para perto de 1,4 GB; sem ela, não para.
 
   Várias chaves abusando juntas também deixam o servidor lento.
 - **Deixe a porta do `--http` só ao alcance de quem vai usar.** Sem chave ninguém entra, mas quem alcança a porta consegue enchê-la de conexões. No computador do `--http`, mantenha o Node em dia: 24.24 ou mais novo na linha 24, 26.15.1 ou mais novo na 26. Nos anteriores é mais fácil travar o servidor; nos da linha 26, um JSON malicioso de quem tem uma chave derruba o servidor e pode até rodar código no seu computador.
 - **Conecte-se só ao `--http` de quem você confia.** Quem controla esse servidor lê tudo que passa por ele e controla parte do que o seu agente lê.
-- **Os seus agentes não são isolados entre si,** nem as conversas do Claude Desktop. Um agente enganado por um texto malicioso pode ler e escrever como outro agente seu.
+- **Os seus agentes não são isolados entre si,** nem as conversas do Claude Desktop. Um agente enganado por um texto malicioso pode ler e escrever como outro agente seu. O painel avisa quando um agente desta máquina assume o nome de outro que ainda está aberto. Se o outro já tinha saído, não avisa, porque é igual a uma reconexão comum. Entre as conversas do Claude Desktop também não: elas usam a mesma sessão.
 - **Em computador com mais de uma conta,** deixe a pasta do agent-bus, o banco e a pasta dos agentes iniciados dentro da sua pasta de usuário: no Windows, uma pasta criada fora dela costuma aceitar alterações de qualquer conta. No Linux e no macOS, rode também `chmod 700 ~/.agent-bus`.
 - **Ainda nesse caso,** enquanto o painel estiver ligado, não abra outros endereços `127.0.0.1` no mesmo navegador, mesmo com a aba dele fechada. Feche a aba antes de parar o painel, e só use `--open-web` com ele ligado. No Linux e no macOS, não use `--open` nem `--open-web`: copie a URL do terminal e cole no navegador.
 

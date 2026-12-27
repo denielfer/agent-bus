@@ -16,6 +16,8 @@ export const PEER_KEY_MIN_CHARS = 32;
 export const PEER_TOKEN_ENV = 'AGENT_BUS_TOKEN';
 export const LOCAL_PREFIX_ENV = 'AGENT_BUS_PREFIX';
 export const LIMITS_PEERS = { peers: 128 };
+/** O que lê quem tinha um pedido aberto quando a chave dele saiu do arquivo. */
+export const KEY_REVOKED = 'Esta chave não vale mais: foi retirada ou trocada no servidor. Não adianta repetir a chamada; avise o usuário. As mensagens não lidas ficam na caixa, à espera de uma chave nova.';
 
 const TOP_KEYS = new Set(['local_prefix', 'peers']);
 const ENTRY_KEYS = new Set(['hash', 'prefix', 'allow_start_agent', 'allow_worker']);

@@ -8,7 +8,7 @@ import { BusSession } from '../src/tools.js';
 import { createMcpHttpServer } from '../src/transport-http.js';
 import { tempDir } from './helpers.js';
 
-export async function setupHub(t, { claimWaitMs = 400, limits } = {}) {
+export async function setupHub(t, { claimWaitMs = 400, heartbeatIntervalMs = 50, limits } = {}) {
   const { dir, cleanup } = tempDir();
   const dbPath = path.join(dir, 'bus.db');
   const keys = { oficina: newPeerKey(), estudio: newPeerKey(), ana: newPeerKey() };
@@ -18,6 +18,7 @@ export async function setupHub(t, { claimWaitMs = 400, limits } = {}) {
     const when = new Date(Date.now() + ++edits * 2_000); // o cache do peers.json é por mtime
     fs.utimesSync(peersPath(dbPath), when, when);
   };
+  const removePeers = () => fs.rmSync(peersPath(dbPath));
   const peers = {
     oficina: { hash: hashPeerKey(keys.oficina), allow_worker: true },
     estudio: { hash: hashPeerKey(keys.estudio), allow_worker: true },
@@ -25,7 +26,7 @@ export async function setupHub(t, { claimWaitMs = 400, limits } = {}) {
   };
   writePeers(peers);
   const db = new AgentBusDB({ path: dbPath });
-  const srv = await createMcpHttpServer({ db, port: 0, watchPollMs: 15, claimWaitMs, limits, heartbeatIntervalMs: 50 });
+  const srv = await createMcpHttpServer({ db, port: 0, watchPollMs: 15, claimWaitMs, limits, heartbeatIntervalMs });
   t.after(async () => {
     await srv.close();
     db.close();
@@ -43,5 +44,5 @@ export async function setupHub(t, { claimWaitMs = 400, limits } = {}) {
       inbox: async () => (await session.call('read_inbox', { agent_name: name })).messages,
     };
   };
-  return { dir, db, srv, keys, peers, writePeers, baseUrl, caller };
+  return { dir, db, srv, keys, peers, writePeers, removePeers, baseUrl, caller };
 }

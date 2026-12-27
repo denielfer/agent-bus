@@ -10,6 +10,9 @@ import { AgentBusDB } from '../src/db.js';
 import { expireTx } from '../src/retention.js';
 import { BusSession } from '../src/tools.js';
 
+// com o umask 002, padrão em várias distribuições Linux, peers.json e launchers.json nasceriam graváveis pelo grupo, e o bus os recusa
+process.umask(0o022);
+
 export const CLI = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 
 /** `node --import` que troca o spawn do cli.js por um falso (ver no-spawn.mjs): passe antes de CLI. */

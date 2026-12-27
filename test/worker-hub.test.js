@@ -11,7 +11,7 @@ import { hashPeerKey, newPeerKey, validatePeers } from '../src/peers.js';
 import { LOG_CHUNK_BYTES, LOG_FILE_MAX_BYTES } from '../src/run-log.js';
 import { normalizeCatalog } from '../src/worker-catalog.js';
 import { WORKER_ONLINE_MS } from '../src/worker-runs.js';
-import { delay } from './helpers.js';
+import { delay, until } from './helpers.js';
 import { setupHub } from './worker-helpers.js';
 
 const LAUNCHER = { provider: 'claude-code', timeout_s: 60, max_concurrent: 2, max_per_day: 20, allowed_callers: ['@claude-code'], allowed_owners: ['local'] };
@@ -258,6 +258,66 @@ test('chave revogada: o claim em espera cai e o run ativo é fechado', async (t)
 
   assert.equal((await waiting).status, 401);
   assert.equal((await run(got).post('beat')).body.active, false, 'o runner fica sabendo e para o agente');
+  assert.equal(db.getRun(got.id).reason, 'worker_revoked');
+  assert.match((await c.inbox())[0].body, /permissão do worker foi retirada/);
+});
+
+/** Pedidos com o corpo pela metade: cada um só termina de chegar quando a função devolvida é chamada. */
+async function halfSent({ srv, baseUrl }, ...requests) {
+  let arrived = 0;
+  srv.server.on('request', () => arrived++);
+  const finishers = requests.map(([url, token, body]) => {
+    const req = request(new URL(url, baseUrl), { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+    const text = JSON.stringify(body);
+    req.write(text.slice(0, 5));
+    return async () => {
+      req.end(text.slice(5));
+      const [res] = await once(req, 'response');
+      return res.resume().statusCode;
+    };
+  });
+  await until(() => arrived === requests.length);
+  return finishers;
+}
+
+test('chave trocada com hello e claim pela metade: nenhum dos dois vale', async (t) => {
+  const hub = await setup(t);
+  const { http, caller, keys, peers, writePeers } = hub;
+  const me = { instance_id: 'instancia-atual' };
+  const helloBody = { protocol: 1, version: 'teste', catalog: catalogOf() };
+  await http('POST', '/api/worker/hello', keys.oficina, { ...helloBody, ...me });
+  const [finishClaim, finishHello] = await halfSent(
+    hub,
+    ['/api/worker/claim', keys.oficina, { ...me, lease_hash: hashRunToken('lease de quem tinha a chave') }],
+    ['/api/worker/hello', keys.oficina, { ...helloBody, instance_id: 'outra-instancia', takeover: true }],
+  );
+
+  writePeers({ ...peers, oficina: { ...peers.oficina, hash: hashPeerKey(newPeerKey()) } });
+  const c = await caller();
+  await c.start();
+  assert.equal(await finishClaim(), 401);
+  assert.equal(await finishHello(), 401);
+});
+
+test('peers.json ausente por um instante não derruba o worker nem o run; retirado de verdade, nem a resposta a caminho entra', async (t) => {
+  const hub = await setup(t, { heartbeatIntervalMs: 60_000 });
+  const { worker, run, caller, peers, writePeers, removePeers, db } = hub;
+  const w = worker();
+  await w.hello();
+  const c = await caller();
+  await c.start();
+  const got = await w.claim();
+  const r = run(got);
+  await r.post('started');
+
+  removePeers(); // um editor entre apagar o arquivo e gravar o novo
+  assert.deepEqual([(await r.post('beat')).status, (await w.claim()).status], [503, 503], 'o worker e o runner tentam de novo');
+  writePeers(peers);
+  assert.equal((await r.post('beat')).body.active, true);
+
+  const [finish] = await halfSent(hub, [`/api/run/${got.id}/finish`, got.lease, { status: 'done', exit_code: 0, reply: 'DE QUEM JÁ SAIU' }]);
+  writePeers({ ana: peers.ana, estudio: peers.estudio });
+  await finish();
   assert.equal(db.getRun(got.id).reason, 'worker_revoked');
   assert.match((await c.inbox())[0].body, /permissão do worker foi retirada/);
 });

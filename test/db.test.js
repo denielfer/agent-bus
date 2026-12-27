@@ -198,7 +198,7 @@ test('envio e leitura 1:1: envelope, read_at, reply_hint, since_id', async (t) =
   assert.equal(inbox.count, 1);
   const m = inbox.messages[0];
   assert.deepEqual(Object.keys(m), [
-    'id', 'thread_id', 'reply_to', 'from', 'to', 'provider', 'via', 'kind', 'subject', 'files', 'hop_count', 'created_at', 'read_at', 'body', 'reply_hint',
+    'id', 'thread_id', 'reply_to', 'from', 'from_owner', 'to', 'provider', 'via', 'kind', 'subject', 'files', 'hop_count', 'created_at', 'read_at', 'body', 'reply_hint',
   ]);
   assert.equal(m.provider, 'claude-code');
   assert.equal(m.via, 'mcp');
