@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import { request } from 'node:http';
 import path from 'node:path';
-import { REMOTE_CLAIM_GRACE_MS, hashRunToken, runLogPath } from '../src/db.js';
+import { AgentBusDB, REMOTE_CLAIM_GRACE_MS, hashRunToken, runLogPath } from '../src/db.js';
 import { hashPeerKey, newPeerKey, validatePeers } from '../src/peers.js';
 import { LOG_CHUNK_BYTES, LOG_FILE_MAX_BYTES } from '../src/run-log.js';
 import { normalizeCatalog } from '../src/worker-catalog.js';
@@ -140,6 +140,17 @@ test('cada credencial só abre as próprias rotas, e um lease não mexe em outro
   assert.equal((await http('GET', `/api/run/${one.id}`, keys.oficina)).status, 401);
   assert.equal((await run({ id: two.id, lease: one.lease }).post('finish', { status: 'done' })).status, 401);
   assert.equal((await run(two).get()).body.active, true);
+});
+
+test('o tempo de uma recusa não diz quais runs existem: a busca é pelo hash do lease, com índice, também num banco antigo', async (t) => {
+  const { db, http } = await setup(t);
+  db.db.exec('DROP INDEX IF EXISTS idx_runs_lease; ALTER TABLE runs DROP COLUMN lease_hash'); // como numa versão anterior
+  new AgentBusDB({ path: db.path }).close();
+  const stmt = t.mock.method(db, 'stmt');
+  assert.equal((await http('GET', '/api/run/1', 'x'.repeat(43))).status, 401);
+  const queries = stmt.mock.calls.map((c) => c.arguments[0]).filter((sql) => !/status IN/.test(sql)); // fora as da manutenção periódica
+  const plans = queries.map((sql) => db.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((r) => r.detail).join('; '));
+  assert.deepEqual(plans, ['SEARCH runs USING INDEX idx_runs_lease (lease_hash=?)']);
 });
 
 test('quem não pode usar recebe a mesma recusa para worker ligado, desligado ou inexistente', async (t) => {
@@ -317,12 +328,12 @@ test('blocos cheios do log não gastam o ritmo do worker', async (t) => {
 });
 
 test('a tarefa que o worker pede e não lê conta na memória da chave dele', async (t) => {
-  const { baseUrl, db, worker, caller } = await setup(t, { limits: { heapLimit: 40 * 1024 * 1024 } }); // 10 MiB por chave
+  const { baseUrl, db, worker, caller } = await setup(t, { limits: { heapLimit: 160 * 1024 * 1024 } }); // 40 MiB por chave
   const w = worker();
   await w.hello();
   await (await caller()).start();
   const got = await w.claim();
-  db.db.prepare('UPDATE messages SET body = ? WHERE id = (SELECT task_message_id FROM runs WHERE id = ?)').run('\u0001'.repeat(500_000), got.id); // 3 MB no JSON
+  db.db.prepare('UPDATE messages SET body = ? WHERE id = (SELECT task_message_id FROM runs WHERE id = ?)').run('\u0001'.repeat(2_000_000), got.id); // 12 MB no JSON: mais do que o sistema guarda de uma conexão que ninguém lê
   const headers = { Authorization: `Bearer ${got.lease}` };
   const reqs = Array.from({ length: 6 }, () => request(`${baseUrl}/api/run/${got.id}`, { agent: false, headers }));
   const statuses = await Promise.all(reqs.map(async (req) => {

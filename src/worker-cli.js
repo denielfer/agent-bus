@@ -20,7 +20,7 @@ function takeEnv(name) {
 function hubOptions(args) {
   if (!args.url) throw new Error('informe o servidor com --url http(s)://...');
   const baseUrl = hubBaseUrl(args.url, args);
-  return { baseUrl, dir: path.resolve(args.workerDir ?? defaultWorkerDir(baseUrl)), token: takeEnv(WORKER_TOKEN_ENV) };
+  return { baseUrl, dir: path.resolve(args.workerDir ?? defaultWorkerDir(args.url)), token: takeEnv(WORKER_TOKEN_ENV) };
 }
 
 export async function runWorkerMode(args, { version, log }) {

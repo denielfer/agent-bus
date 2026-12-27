@@ -1,13 +1,15 @@
 // Testes E2E do servidor MCP Streamable HTTP (--http), isolamento multi-pessoa, SSE, TTL, revogação e watch/check remotos.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import http from 'node:http';
 import path from 'node:path';
 import { AgentBusDB } from '../src/db.js';
 import { EXIT, runRemoteCheck, runRemoteWatch } from '../src/notify.js';
 import { hashPeerKey } from '../src/peers.js';
 import { createMcpHttpServer } from '../src/transport-http.js';
-import { delay, tempDir } from './helpers.js';
+import { SUPPORTED_PROTOCOL_VERSIONS } from '../src/mcp-core.js';
+import { delay, tempDir, until } from './helpers.js';
 import { HttpMcpClient, setupServer } from './http-helpers.js';
 
 test('recusa subir sem peers.json; exige Bearer válido; isola Mcp-Session-Id por peer', async (t) => {
@@ -39,6 +41,52 @@ test('recusa subir sem peers.json; exige Bearer válido; isola Mcp-Session-Id po
   const joao = new HttpMcpClient(srv.mcpUrl, kJoao);
   const hijack = await joao.post({ jsonrpc: '2.0', id: 1, method: 'ping' }, { rawSessionId: ana.sessionId });
   assert.equal(hijack.status, 404);
+});
+
+test('Origin em qualquer rota e, na sessão, versão do protocolo desconhecida são recusados sem ler o corpo; fora dela, o initialize negocia', async (t) => {
+  const { srv, kAna } = await setupServer(t);
+  const ana = new HttpMcpClient(srv.mcpUrl, kAna);
+  await ana.init();
+  const session = { 'Mcp-Session-Id': ana.sessionId };
+  const unknown = { 'MCP-Protocol-Version': '2099-01-01' };
+  const common = { Authorization: `Bearer ${kAna}`, 'Content-Type': 'application/json' };
+  const ask = async (headers, { method = 'POST', route = '/mcp', rpc = 'ping' } = {}) => {
+    const body = method === 'POST' ? JSON.stringify({ jsonrpc: '2.0', id: 1, method: rpc }) : undefined;
+    const res = await fetch(new URL(route, srv.mcpUrl), { method, headers: { ...common, ...headers }, body });
+    return { status: res.status, text: await res.text() };
+  };
+
+  for (const origin of ['https://exemplo.com', 'null', new URL(srv.mcpUrl).origin]) {
+    const page = { ...session, Origin: origin };
+    assert.equal((await ask(page)).status, 403, origin);
+    for (const route of ['/mcp', '/api/check?provider=claude-code', '/api/run/1', '/nao-existe']) {
+      assert.equal((await ask(page, { method: 'GET', route })).status, 403, `${origin} em ${route}`);
+    }
+  }
+
+  for (const v of SUPPORTED_PROTOCOL_VERSIONS) assert.equal((await ask({ ...session, 'MCP-Protocol-Version': v })).status, 200, v);
+  for (const method of ['POST', 'GET', 'DELETE']) assert.equal((await ask({ ...session, ...unknown }, { method })).status, 400, method);
+  assert.equal((await ask(session)).status, 200, 'o DELETE recusado não encerrou a sessão');
+
+  // um cliente mais novo sonda antes: precisa da recusa de sempre para voltar ao initialize, que negocia a versão no corpo
+  const probe = await ask(unknown, { rpc: 'server/discover' });
+  assert.equal(probe.status, 400);
+  assert.match(probe.text, /chame initialize primeiro/);
+  assert.equal((await ask(unknown, { rpc: 'initialize' })).status, 200);
+
+  const size = 3 * 1024 * 1024; // cabe no limite: sem estas recusas, o servidor leria tudo
+  for (const [status, headers] of [[403, { Origin: 'https://exemplo.com' }], [400, { ...session, ...unknown }]]) {
+    const connected = once(srv.server, 'connection');
+    const req = http.request(srv.mcpUrl, { method: 'POST', agent: false, headers: { ...common, 'Content-Length': size + 1, ...headers } });
+    req.on('error', () => {}); // o servidor derruba a conexão com o corpo pela metade
+    req.write(Buffer.alloc(size)); // falta um byte: quem esperasse o corpo inteiro não responderia
+    const [socket] = await connected;
+    const [res] = await once(req, 'response', { signal: AbortSignal.timeout(10_000) });
+    assert.equal(res.statusCode, status);
+    await delay(100);
+    assert.ok(socket.bytesRead < size / 4, `leu ${socket.bytesRead} bytes depois de recusar com ${status}`);
+    req.destroy();
+  }
 });
 
 test('conversa entre Ana, João e Claude Cloud via HTTP SSE (progresso, wait_for_reply e DELETE)', async (t) => {
@@ -92,7 +140,7 @@ test('conversa entre Ana, João e Claude Cloud via HTTP SSE (progresso, wait_for
 });
 
 test('desconexão HTTP durante espera cancela a chamada sem perder mensagens; TTL e revogação derrubam sessão', async (t) => {
-  const { srv, kAna, kJoao, writePeers } = await setupServer(t, { sessionTtlMs: 220 });
+  const { srv, kAna, kJoao, writePeers } = await setupServer(t, { sessionTtlMs: 1_500 });
   const ana = new HttpMcpClient(srv.mcpUrl, kAna);
   const joao = new HttpMcpClient(srv.mcpUrl, kJoao);
   await Promise.all([ana.init(), joao.init()]);
@@ -145,8 +193,8 @@ test('desconexão HTTP durante espera cancela a chamada sem perder mensagens; TT
   });
   assert.equal(afterRevoke.status, 401);
 
-  // Espera o sessionTtlMs (220 ms) sem atividade da Ana → sessão expira e devolve 404 (pede re-initialize)
-  await delay(350);
+  // Sem atividade da Ana por sessionTtlMs → sessão expira e devolve 404 (pede re-initialize)
+  await until(() => !srv.sessions.has(ana.sessionId));
   const expired = await ana.post({ jsonrpc: '2.0', id: 50, method: 'ping' });
   assert.equal(expired.status, 404);
 });

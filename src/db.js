@@ -529,6 +529,9 @@ export class AgentBusDB {
           if (!/duplicate column name/i.test(err?.message ?? '')) throw err;
         }
       }
+      // aqui, e não no SCHEMA: um banco antigo ainda não tinha a coluna. Só com os runs que têm lease: com todos no índice, o
+      // SQLite passaria pelos runs locais, um a um, ao procurar o próximo de um worker
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_runs_lease ON runs(lease_hash) WHERE lease_hash IS NOT NULL');
       // Um processo de versão anterior não conhece worker_id: sem PID local, daria o run remoto como morto
       // e o fecharia. Ele também não grava closed_by, e é isso que o gatilho usa para ignorar o fechamento.
       this.db.exec(`CREATE TRIGGER IF NOT EXISTS runs_remote_close

@@ -58,8 +58,11 @@ function openPost(srv, { token, sessionId = 'x' }, { size, body, type = 'applica
   return { req, status };
 }
 
-/** Cada aspa vira quatro letras na resposta. Oito destas dão uns 8 MB: mais do que o sistema guarda de uma conexão que ninguém lê. */
+/** Cada aspa vira quatro letras na resposta. Oito destas dão uns 8 MB, o máximo de uma leitura. */
 const LONG = '"'.repeat(250_000);
+
+/** Segura as respostas grandes depois do começo, como quem não lê: sozinho, o Linux guarda até 10 MiB, e elas sairiam inteiras. */
+const holdReplies = (srv) => srv.server.on('request', (_req, res) => res.once('drain', () => res.socket.cork()));
 
 const toolCall = (id, name, args) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
 
@@ -208,6 +211,7 @@ test('depois de recusar um pedido, o servidor não lê o resto de um corpo grand
 
 test('respostas que a pessoa pede e não lê têm teto, e os outros seguem', async (t) => {
   const { srv, ana, joao, deliver } = await setup(t, { heapLimit: 72 * MIB }); // 18 MiB por chave
+  holdReplies(srv);
   for (let i = 0; i < 8; i++) await deliver(joao.agent, LONG);
   const body = toolCall(1, 'read_inbox', { agent_name: joao.agent, unread_only: false, mark_as_read: false });
   const posts = Array.from({ length: 4 }, () => openPost(srv, joao, { body }));
@@ -242,6 +246,7 @@ test('a memória de todas as chaves cheia não para quem usa pouco; mensagem que
 
 test('encerrar o servidor no meio de uma resposta devolve à caixa o que ela levava, sem aceitar conexões novas', async (t) => {
   const { srv, dbPath, joao, deliver } = await setup(t);
+  holdReplies(srv);
   const isRead = [];
   for (let i = 0; i < 8; i++) isRead.push(await deliver(joao.agent, LONG));
   const { status } = openPost(srv, joao, { body: toolCall(1, 'read_inbox', { agent_name: joao.agent, unread_only: false }) });
