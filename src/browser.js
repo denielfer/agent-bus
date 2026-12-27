@@ -82,6 +82,34 @@ export function openCommand(platform, url, shortcut, systemRoot = process.env.Sy
 }
 
 /**
+ * A URL de login com um código de uso único no lugar do token. O pedido vai a 127.0.0.1, que o dashboard sempre ocupa: o Node
+ * não resolve *.localhost em todo sistema. Quem responde pode não ser o dashboard, e o `open` do macOS também executa
+ * programas: só vale um código bem formado, e a URL é montada aqui.
+ */
+async function oneTimeUrl(loginUrl) {
+  const { origin, hostname, port, searchParams } = new URL(loginUrl);
+  if (!hostname.endsWith('.localhost')) throw new Error('é de uma versão anterior');
+  // só aqui: no topo, atrasariam todo comando do cli.js, até o --check que roda a cada pedido
+  const [{ default: http }, { json }] = await Promise.all([import('node:http'), import('node:stream/consumers')]);
+  const options = {
+    host: '127.0.0.1',
+    port: port || 80,
+    method: 'POST',
+    path: '/api/login-code',
+    headers: { Authorization: `Bearer ${searchParams.get('t')}` },
+    agent: false, // com o agente comum, um proxy do ambiente (NODE_USE_ENV_PROXY) receberia o token
+    signal: AbortSignal.timeout(5_000),
+  };
+  const res = await new Promise((resolve, reject) => {
+    http.request(options, resolve).on('error', reject).end();
+  });
+  const body = await json(res).catch(() => null);
+  if (res.statusCode !== 200) throw new Error(`HTTP ${res.statusCode}`);
+  if (!/^[0-9a-f]{48}$/.test(body?.code)) throw new Error('resposta inesperada');
+  return `${origin}/?t=${body.code}`;
+}
+
+/**
  * Abre a URL no navegador padrão, sem console e sem prender este processo. No Windows vai pelo
  * explorer.exe, que entrega o pedido ao shell já aberto: o navegador nasce fora da árvore deste
  * processo. Quem sobe o dashboard dentro de um job que mata os filhos (um gerenciador de processos) não leva junto um
@@ -91,8 +119,11 @@ export function openCommand(platform, url, shortcut, systemRoot = process.env.Sy
  * abre. Por isso ele recebe um atalho .url (gravado ao lado do banco, como dashboard-url.txt, que
  * já guarda o mesmo token) e o shell abre a URL inteira a partir dele.
  *
- * Devolve false se nem chegou a pedir a abertura (o atalho não pôde ser gravado). A falha do
- * spawn em si chega depois, só no log.
+ * Fora do Windows a URL vai na linha de comando, que outras contas da máquina conseguem ler: leva um código de uso
+ * único, nunca o token.
+ *
+ * Devolve false se nem chegou a pedir a abertura (o atalho não pôde ser gravado, ou o painel não deu o código). A falha
+ * do spawn em si chega depois, só no log.
  */
 export async function openInBrowser(url, dbPath, { log = () => {}, platform = process.platform, spawn } = {}) {
   spawn ??= (await import('node:child_process')).spawn;
@@ -102,6 +133,13 @@ export async function openInBrowser(url, dbPath, { log = () => {}, platform = pr
       writeTokenFile(shortcut, shortcutContent(url));
     } catch (err) {
       log('não consegui gravar dashboard.url para abrir o navegador:', err.message);
+      return false;
+    }
+  } else {
+    try {
+      url = await oneTimeUrl(url);
+    } catch (err) {
+      log(`o dashboard não deu um link para o navegador (${err.cause?.message ?? err.message}); reinicie-o`);
       return false;
     }
   }

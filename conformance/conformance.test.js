@@ -399,14 +399,14 @@ async function startWeb(t, port) {
   const gemName = await regName(seed, 'gemini-cli');
   const proc = spawn(process.execPath, [CLI, '--web', '--port', String(port), '--db', dbPath], { stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
-  const token = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`sem token na saída: ${out}`)), 8000);
+  const { host, token } = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`sem a URL de login na saída: ${out}`)), 8000);
     const on = (d) => {
       out += d;
-      const m = out.match(/[?&]t=([0-9a-fA-F]{16,})/);
+      const m = out.match(/http:\/\/([^/\s]+)\/\?t=([0-9a-fA-F]{16,})/);
       if (m) {
         clearTimeout(timer);
-        resolve(m[1]);
+        resolve({ host: m[1], token: m[2] });
       }
     };
     proc.stdout.on('data', on);
@@ -418,7 +418,7 @@ async function startWeb(t, port) {
     await delay(200);
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
-  const host = `127.0.0.1:${port}`;
+  // o Host é o da URL impressa; a conexão vai a 127.0.0.1, porque nem todo sistema resolve *.localhost
   const request = ({ method = 'GET', p = '/', headers = {}, body } = {}) =>
     new Promise((resolve) => {
       const req = http.request({ host: '127.0.0.1', port, method, path: p, headers: { host, ...headers } }, (res) => {
@@ -435,7 +435,7 @@ async function startWeb(t, port) {
 
 test('20 dashboard: Host, token→cookie, Origin com porta, Sec-Fetch-Site, CSP, 413', async (t) => {
   const port = 18000 + Math.floor(Math.random() * 1000);
-  const { token, request, gemName } = await startWeb(t, port);
+  const { token, host, request, gemName } = await startWeb(t, port);
   const login = await request({ p: `/?t=${token}` });
   assert.equal(login.status, 302);
   const cookie = login.headers['set-cookie'][0].split(';')[0];
@@ -447,9 +447,9 @@ test('20 dashboard: Host, token→cookie, Origin com porta, Sec-Fetch-Site, CSP,
   assert.equal((await request({ p: '/api/state', headers: { cookie, 'sec-fetch-site': 'cross-site' } })).status, 403, 'Sec-Fetch-Site');
   const post = (headers, body = JSON.stringify({ to: gemName, body: 'oi' })) =>
     request({ method: 'POST', p: '/api/messages', headers: { 'content-type': 'application/json', ...headers }, body });
-  assert.equal((await post({ cookie, origin: 'http://127.0.0.1:3000' })).status, 403, 'Origin outra porta');
+  assert.equal((await post({ cookie, origin: `http://${host.replace(/\d+$/, '3000')}` })).status, 403, 'Origin outra porta');
   assert.equal((await post({ cookie })).status, 403, 'sem Origin com cookie');
-  const ok = await post({ cookie, origin: `http://127.0.0.1:${port}` });
+  const ok = await post({ cookie, origin: `http://${host}` });
   assert.ok([200, 201].includes(ok.status), `POST válido: ${ok.status} ${ok.text}`);
   assert.equal((await post({ authorization: `Bearer ${token}` })).status >= 400, false, 'Bearer sem Origin');
   const big = await post({ authorization: `Bearer ${token}` }, JSON.stringify({ to: gemName, body: 'x'.repeat(2 * 1024 * 1024 + 10) }));

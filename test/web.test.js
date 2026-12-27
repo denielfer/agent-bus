@@ -3,23 +3,37 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgentBusDB } from '../src/db.js';
 import { BusSession } from '../src/tools.js';
-import { EventEmitter } from 'node:events';
-import { createWebServer, readJson } from '../src/web-server.js';
+import { EventEmitter, once } from 'node:events';
+import { createWebServer, MAX_SSE_CLIENTS, readJson } from '../src/web-server.js';
 import { renderMarkdown } from '../src/dashboard-markdown.js';
 import { renderAgent, renderConversation, renderMessage } from '../src/dashboard-render.js';
 import { delay, tempDir, until } from './helpers.js';
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 const TOKEN = 'a'.repeat(48);
+const LABEL = 'c'.repeat(24);
+
+/** Ocupa a porta e devolve o número dela, ou o código do erro. */
+const occupy = (t, port, address) =>
+  new Promise((resolve) => {
+    const server = net.createServer();
+    server.once('error', (err) => resolve(err.code));
+    server.listen(port, address, () => {
+      t.after(() => server.close());
+      resolve(server.address().port);
+    });
+  });
 
 async function setup(t) {
   const { dir, cleanup } = tempDir();
   const db = new AgentBusDB({ path: path.join(dir, 'bus.db') });
-  const web = await createWebServer({ db, port: 0, token: TOKEN, sseIntervalMs: 50 });
+  const logs = [];
+  const web = await createWebServer({ db, port: 0, token: TOKEN, label: LABEL, sseIntervalMs: 50, log: (...a) => logs.push(a.join(' ')) });
   const broker = db.registerBroker();
   const session = new BusSession(db, broker, { pollMs: 10 });
   const gemName = (await session.call('register_agent', { name: 'gemini-cli' })).effective_name;
@@ -28,9 +42,7 @@ async function setup(t) {
     db.close();
     cleanup();
   });
-  const host = `127.0.0.1:${web.port}`;
-  const origin = `http://${host}`;
-  const cookie = `${web.cookieName}=${TOKEN}`;
+  const { host, origin } = web;
   const request = (opts = {}) =>
     new Promise((resolve, reject) => {
       const { method = 'GET', path: p = '/', headers = {}, body } = opts;
@@ -54,31 +66,136 @@ async function setup(t) {
     });
   const postJson = (body, headers) =>
     request({ method: 'POST', path: '/api/messages', body, headers: { 'content-type': 'application/json', ...headers } });
-  return { db, web, session, gemName, host, origin, cookie, request, postJson };
+  /** Entra com o token ou com um código e devolve o cookie. */
+  const login = async (secret = TOKEN) => (await request({ path: `/?t=${secret}` })).headers['set-cookie'][0].split(';')[0];
+  return { db, web, session, gemName, host, origin, cookie: await login(), login, logs, request, postJson };
 }
 
-test('login: ?t=<token> grava cookie por porta (HttpOnly; SameSite=Strict) e redireciona', async (t) => {
+test('login: ?t=<token> grava uma sessão, nunca o token, em cookie por porta (HttpOnly; SameSite=Strict) e redireciona', async (t) => {
   const { web, request } = await setup(t);
   const ok = await request({ path: `/?t=${TOKEN}` });
   assert.equal(ok.status, 302);
   assert.equal(ok.headers.location, '/');
   const setCookie = ok.headers['set-cookie'][0];
-  assert.match(setCookie, new RegExp(`^agent_bus_token_${web.port}=${TOKEN};`));
+  assert.match(setCookie, new RegExp(`^agent_bus_token_${web.port}=[0-9a-f]{48};`));
+  assert.ok(!setCookie.includes(TOKEN));
   assert.match(setCookie, /HttpOnly/);
   assert.match(setCookie, /SameSite=Strict/);
   assert.equal((await request({ path: '/?t=curto' })).status, 403, 'tamanho diferente: 403 sem RangeError');
   assert.equal((await request({ path: `/?t=${'b'.repeat(48)}` })).status, 403);
-  assert.match(web.loginUrl, new RegExp(`^http://127\\.0\\.0\\.1:${web.port}/\\?t=${TOKEN}$`));
+  assert.equal(web.loginUrl, `http://${LABEL}.localhost:${web.port}/?t=${TOKEN}`);
 });
 
-test('Host estrito em toda requisição (DNS rebinding)', async (t) => {
-  const { request, web } = await setup(t);
+test('código de login vale uma vez: no segundo uso cai a sessão que ele abriu, com os eventos e o envio pela metade', async (t) => {
+  const { db, web, host, origin, cookie, login, logs, request, gemName } = await setup(t);
+  const ask = (headers) => request({ method: 'POST', path: '/api/login-code', headers });
+  assert.equal((await ask({ cookie, origin })).status, 403, 'quem entrou com um código que leu não tira outro');
+  const { code } = (await ask({ authorization: `Bearer ${TOKEN}` })).json;
+  const first = { host, origin, cookie: await login(code) };
+
+  const [events] = await once(http.get({ host: '127.0.0.1', port: web.port, path: '/api/events', headers: first }), 'response');
+  const eventsCut = assert.rejects(once(events.resume(), 'end'));
+  const body = JSON.stringify({ to: gemName, body: 'depois da queda' });
+  const sending = http.request({
+    host: '127.0.0.1',
+    port: web.port,
+    method: 'POST',
+    path: '/api/messages',
+    headers: { ...first, 'content-type': 'application/json', 'content-length': body.length, expect: '100-continue' },
+  });
+  sending.flushHeaders();
+  await once(sending, 'continue'); // o servidor já aceitou o cookie e espera o corpo
+  const sendingCut = assert.rejects(once(sending, 'response'));
+
+  const second = await request({ path: `/?t=${code}` });
+  assert.equal(second.status, 403);
+  assert.match(second.json.error, /^link já usado/);
+  assert.match(logs.join('\n'), /usado duas vezes/, 'quem entrou primeiro também fica sabendo, pelo terminal');
+  sending.end(body);
+  await Promise.all([eventsCut, sendingCut]);
+  assert.equal(db.countMessages(), 0);
+  assert.equal((await request({ path: '/api/state', headers: first })).status, 403);
+  assert.equal((await request({ path: '/api/state', headers: { cookie } })).status, 200, 'as outras sessões seguem');
+});
+
+test('Host estrito em toda requisição (DNS rebinding), e o cookie só vale no endereço desta execução', async (t) => {
+  const { request, web, cookie } = await setup(t);
+  const status = async (headers) => (await request({ path: '/api/state', headers })).status;
+  assert.equal(await status({ cookie }), 200);
+  for (const host of ['127.0.0.1', 'localhost', '[::1]', `${'0'.repeat(24)}.localhost`].map((h) => `${h}:${web.port}`)) {
+    assert.equal(await status({ cookie, host }), 403, host);
+    assert.equal((await request({ path: `/?t=${TOKEN}`, headers: { host } })).status, 403, `login em ${host}`);
+  }
   const bearer = { authorization: `Bearer ${TOKEN}` };
   assert.equal((await request({ path: '/api/state', headers: { ...bearer, host: 'evil.com' } })).status, 403);
   assert.equal((await request({ path: '/api/state', headers: { ...bearer, host: `evil.com:${web.port}` } })).status, 403);
   assert.equal((await request({ path: '/api/state', headers: { ...bearer, host: `localhost:${web.port}` } })).status, 200);
   assert.equal((await request({ path: '/api/state', headers: { ...bearer, host: `[::1]:${web.port}` } })).status, 200);
   assert.equal((await request({ path: `/?t=${TOKEN}`, headers: { host: 'evil.com' } })).status, 403, 'nem o login passa com Host errado');
+});
+
+test('ocupa a porta em 127.0.0.1 e em ::1; se uma delas já tem dono, não sobe, diz qual é e solta a outra', async (t) => {
+  const { db, web } = await setup(t);
+  const taken = await occupy(t, 0, '::1');
+  if (typeof taken === 'string') return t.skip(`máquina sem IPv6 (${taken})`);
+  assert.equal(await occupy(t, web.port, '127.0.0.1'), 'EADDRINUSE');
+  assert.equal(await occupy(t, web.port, '::1'), 'EADDRINUSE');
+  await assert.rejects(createWebServer({ db, port: taken }), { code: 'EADDRINUSE', message: new RegExp(`::1:${taken}$`) });
+  assert.equal(await occupy(t, taken, '127.0.0.1'), taken);
+});
+
+test('sem IPv6 na subida, ocupa o ::1 assim que ele volta', async (t) => {
+  if (typeof (await occupy(t, 0, '::1')) === 'string') return t.skip('máquina sem IPv6');
+  const { listen } = net.Server.prototype;
+  let isOff = true;
+  const listeners = [];
+  t.mock.method(net.Server.prototype, 'listen', function (port, address, ...rest) {
+    if (address !== '::1' || !isOff) return listen.call(this, port, address, ...rest);
+    listeners.push(this.listenerCount('listening'));
+    return listen.call(this, port, '2001:db8::1', ...rest); // um endereço que esta máquina não tem: o mesmo erro
+  });
+  const { web } = await setup(t);
+  await until(() => listeners.length > 1);
+  assert.equal(listeners[1], listeners[0], 'uma tentativa que falha não deixa nada para trás');
+  isOff = false;
+  let isAnswering = false;
+  const knock = setInterval(() => {
+    const socket = net.connect(web.port, '::1', () => {
+      isAnswering = true;
+      socket.destroy();
+    });
+    socket.on('error', () => {});
+  }, 50);
+  t.after(() => clearInterval(knock));
+  await until(() => isAnswering);
+});
+
+test('com muitas conexões ocupando o painel, quem chega para entrar não espera por todas', async (t) => {
+  const { web, host, cookie, db } = await setup(t);
+  const list = t.mock.method(db, 'listThreads');
+  const connect = async () => {
+    const socket = net.connect(web.port, '127.0.0.1');
+    await once(socket, 'connect');
+    return socket;
+  };
+  const busy = await Promise.all(Array.from({ length: 100 }, connect));
+  const late = await connect();
+  for (const socket of busy) socket.write(`GET /api/state HTTP/1.1\r\nHost: ${host}\r\nCookie: ${cookie}\r\n\r\n`);
+  late.write(`GET /?t=${web.token} HTTP/1.1\r\nHost: ${host}\r\n\r\n`);
+  const [reply] = await once(late, 'data');
+  assert.match(String(reply), /^HTTP\/1\.1 302/);
+  assert.ok(list.mock.callCount() < 50, `${list.mock.callCount()} dos 100 pedidos antes dela`);
+  for (const socket of [late, ...busy]) socket.destroy();
+});
+
+test('fila de pedidos numa conexão a derruba, em vez de ocupar o painel', async (t) => {
+  const { web, host, cookie } = await setup(t);
+  const socket = net.connect(web.port, '127.0.0.1');
+  let text = '';
+  socket.on('data', (chunk) => (text += chunk)).on('error', () => {});
+  socket.write(`GET /api/state HTTP/1.1\r\nHost: ${host}\r\nCookie: ${cookie}\r\n\r\n`.repeat(20));
+  await once(socket, 'close');
+  assert.ok(text.split('HTTP/1.1 200').length - 1 < 20);
 });
 
 test('sem token/cookie: 403 em páginas e API', async (t) => {
@@ -92,11 +209,11 @@ test('sem token/cookie: 403 em páginas e API', async (t) => {
 
 test('POST com cookie: Origin obrigatório e exato com porta', async (t) => {
   const { postJson, cookie, origin, web, gemName } = await setup(t);
-  const outraPorta = await postJson({ to: gemName, body: 'csrf' }, { cookie, origin: 'http://127.0.0.1:3000' });
+  const outraPorta = await postJson({ to: gemName, body: 'csrf' }, { cookie, origin: origin.replace(/\d+$/, '3000') });
   assert.equal(outraPorta.status, 403);
   assert.equal((await postJson({ to: gemName, body: 'x' }, { cookie })).status, 403, 'sem Origin');
   assert.equal((await postJson({ to: gemName, body: 'x' }, { cookie, origin: 'https://evil.example' })).status, 403);
-  assert.equal((await postJson({ to: gemName, body: 'x' }, { cookie, origin: `http://localhost:${web.port}` })).status, 201);
+  assert.equal((await postJson({ to: gemName, body: 'x' }, { cookie, origin: `http://localhost:${web.port}` })).status, 403, 'outro endereço');
   const ok = await postJson({ to: gemName, body: 'do humano', subject: 'oi' }, { cookie, origin, 'sec-fetch-site': 'same-origin' });
   assert.equal(ok.status, 201);
   assert.equal(ok.json.message.from, 'human');
@@ -335,10 +452,10 @@ test('código do dashboard não usa APIs que interpretam HTML', () => {
 // ---------- regressões: Host/Origin, hops, upload, SSE ----------
 
 test('Host e Origin sem diferenciar maiúsculas; JSON que não é objeto → 400; files gravado; total de mensagens', async (t) => {
-  const { postJson, request, web, cookie, gemName } = await setup(t);
+  const { postJson, request, host, origin, cookie, gemName } = await setup(t);
   const bearer = { authorization: `Bearer ${TOKEN}` };
-  assert.equal((await request({ path: '/api/state', headers: { ...bearer, host: `LOCALHOST:${web.port}` } })).status, 200);
-  const upper = await postJson({ to: gemName, body: 'oi' }, { cookie, origin: `HTTP://LOCALHOST:${web.port}` });
+  assert.equal((await request({ path: '/api/state', headers: { cookie, host: host.toUpperCase() } })).status, 200);
+  const upper = await postJson({ to: gemName, body: 'oi' }, { cookie, origin: origin.toUpperCase() });
   assert.equal(upper.status, 201);
   for (const body of ['null', '[]', '"x"', '7']) {
     const r = await postJson(body, bearer);
@@ -506,7 +623,7 @@ test('POST com thread_id ou subject que não são string → 400 (não 500); fil
   assert.ok(allNodes(node).some((c) => /\bfull-btn\b/.test(c.className)), 'botão para ver todos os arquivos');
 });
 
-test('SSE com timer único e teto de conexões (503 acima de 16)', async (t) => {
+test('SSE com timer único e teto de conexões: acima dele, 503', async (t) => {
   const { web } = await setup(t);
   const open = [];
   const connect = () =>
@@ -522,8 +639,8 @@ test('SSE com timer único e teto de conexões (503 acima de 16)', async (t) => 
       req.on('error', () => resolve('erro'));
     });
   const statuses = [];
-  for (let i = 0; i < 17; i++) statuses.push(await connect());
-  assert.deepEqual(statuses.slice(0, 16), Array(16).fill(200));
-  assert.equal(statuses[16], 503);
+  for (let i = 0; i <= MAX_SSE_CLIENTS; i++) statuses.push(await connect());
+  assert.deepEqual(statuses, [...Array(MAX_SSE_CLIENTS).fill(200), 503]);
+  assert.ok(MAX_SSE_CLIENTS < 6, 'o navegador abre 6 conexões por endereço: com 6 canais, nenhum pedido das abas passaria');
   for (const r of open) r.destroy();
 });

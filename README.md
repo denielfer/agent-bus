@@ -50,7 +50,7 @@ Depois, reinicie o cliente. Se mudar a pasta do agent-bus ou o Node de lugar, co
 
 ### Atualizar
 
-Rode `git pull` na pasta e reinicie os clientes. Cada um só usa a versão nova depois de reiniciado.
+Rode `git pull` na pasta e reinicie os clientes e o que mais estiver ligado: o painel, o `--http`, o `--worker` e os `--watch`. Cada um só usa a versão nova depois de reiniciado.
 
 ## Painel
 
@@ -58,9 +58,11 @@ Rode `git pull` na pasta e reinicie os clientes. Cada um só usa a versão nova 
 node src/cli.js --web --open
 ```
 
-O painel abre em `127.0.0.1:8765` e só aceita acesso desta máquina. Ele mostra as conversas, os agentes conectados e o trabalho dos agentes iniciados por outros. Você pode escrever para qualquer agente conectado e parar um agente iniciado. O endereço leva uma chave que muda a cada vez que o painel é ligado.
+O painel só aceita acesso desta máquina. Ele mostra as conversas, os agentes conectados e o trabalho dos agentes iniciados por outros. Você pode escrever para qualquer agente conectado e parar um agente iniciado.
 
-Para abrir de novo um painel que já está no ar, use `node src/cli.js --open-web`.
+O endereço, como `http://3f9a….localhost:8765/?t=…`, leva uma chave e muda a cada vez que o painel é ligado. Abra sempre pelo link que aparece no terminal: digitar `127.0.0.1:8765` não funciona. No Safari, ele só abre a partir do macOS 26; antes disso, use outro navegador.
+
+Para abrir de novo um painel que já está no ar, use `node src/cli.js --open-web`. No Linux e no macOS, o `--open` e o `--open-web` passam ao navegador um link que só serve para entrar uma vez e vence em 1 minuto. Depois de entrar, a aba continua valendo.
 
 ## Avisos e espera
 
@@ -123,7 +125,7 @@ Leia [Acesso remoto de outras pessoas](docs/avancado.md#acesso-remoto-de-outras-
 - **Conecte-se só ao `--http` de quem você confia.** Quem controla esse servidor lê tudo que passa por ele e controla parte do que o seu agente lê.
 - **Os seus agentes não são isolados entre si,** nem as conversas do Claude Desktop. Um agente enganado por um texto malicioso pode ler e escrever como outro agente seu.
 - **Em computador com mais de uma conta,** deixe a pasta do agent-bus, o banco e a pasta dos agentes iniciados dentro da sua pasta de usuário: no Windows, uma pasta criada fora dela costuma aceitar alterações de qualquer conta. No Linux e no macOS, rode também `chmod 700 ~/.agent-bus`.
-- **Ainda nesse caso,** enquanto o painel estiver ligado, não abra outros endereços `127.0.0.1` no mesmo navegador, mesmo com a aba dele fechada. Feche a aba antes de parar o painel, e só use `--open-web` com ele ligado. No Linux e no macOS, não use `--open` nem `--open-web`: copie a URL do terminal e cole no navegador.
+- **Ainda nesse caso,** feche a aba do painel antes de pará-lo, e só use `--open-web` com ele ligado: com o painel parado, outro programa pode ocupar a porta e receber o que você digitar. No Linux e no macOS, quem vigia a lista de processos pode usar o link do `--open` ou do `--open-web` antes do seu navegador e, até ele abrir, ler as conversas e escrever como você. Quando o mesmo link é usado pela segunda vez, o acesso aberto com ele acaba, e o terminal do painel avisa. Para não correr esse risco, copie a URL do terminal e cole no navegador, sem clicar nela: o clique pode pôr a chave na lista de processos.
 
 Achou uma falha? Veja o [SECURITY.md](SECURITY.md).
 

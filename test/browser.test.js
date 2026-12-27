@@ -2,10 +2,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn as spawnProc, spawnSync } from 'node:child_process';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { dashboardShortcutFile, dashboardUrlFile, isShortcutFor, openCommand, openInBrowser, removeIfOwned, shortcutContent, writeTokenFile } from '../src/browser.js';
+import { AgentBusDB } from '../src/db.js';
+import { createWebServer } from '../src/web-server.js';
 import { CLI, NO_SPAWN, tempDir } from './helpers.js';
 
 const URL_A = 'http://127.0.0.1:8765/?t=abc123';
@@ -25,10 +28,24 @@ function fakeSpawn() {
 /** Chamadas que o spawn falso de no-spawn.mjs anotou no stderr do cli.js: [[cmd, ...args], ...]. */
 const intercepted = (stderr) => [...stderr.matchAll(/^\[spawn interceptado\] (.*)$/gm)].map((m) => JSON.parse(m[1]));
 
-/** O que o --open deve pedir em cada plataforma: o atalho entre aspas no Windows, a URL fora dele. */
-function expectedOpen(url, dbPath) {
-  if (process.platform !== 'win32') return [process.platform === 'darwin' ? 'open' : 'xdg-open', url];
-  return [openCommand('win32', url, dashboardShortcutFile(dbPath)).cmd, `"${dashboardShortcutFile(dbPath)}"`];
+/** Confere o que o --open pediu: o atalho entre aspas no Windows; fora dele, a URL com um código no lugar do token. */
+function assertOpened([call, ...rest], url, dbPath, platform = process.platform) {
+  const shortcut = dashboardShortcutFile(dbPath);
+  assert.deepEqual(rest, []);
+  if (platform === 'win32') return assert.deepEqual(call, [openCommand('win32', url, shortcut).cmd, `"${shortcut}"`]);
+  const [origin, token] = url.split('/?t=');
+  const [cmd, link] = call;
+  assert.equal(cmd, platform === 'darwin' ? 'open' : 'xdg-open');
+  assert.match(link.replace(origin, ''), /^\/\?t=[0-9a-f]{48}$/);
+  assert.ok(!link.includes(token), 'outras contas leem a linha de comando');
+}
+
+/** Status de um GET no dashboard. Vai a 127.0.0.1 com o Host da URL: nem todo sistema resolve *.localhost. */
+async function statusOf(url) {
+  const { host, port, pathname, search } = new URL(url);
+  const [res] = await once(http.get({ host: '127.0.0.1', port, path: pathname + search, headers: { host } }), 'response');
+  res.resume();
+  return res.statusCode;
 }
 
 async function waitFor(cond, what) {
@@ -203,14 +220,46 @@ test('openInBrowser: sem conseguir gravar o atalho, devolve false, loga e não c
   assert.match(logs.join('\n'), /não consegui gravar dashboard\.url/);
 });
 
-test('openInBrowser fora do Windows passa a URL direto e não grava atalho', async (t) => {
+test('openInBrowser fora do Windows passa um link de uso único, nunca o token, e não grava atalho', async (t) => {
   const { dbPath } = setup(t);
-  for (const [platform, cmd] of [['darwin', 'open'], ['linux', 'xdg-open']]) {
+  const db = new AgentBusDB({ path: ':memory:' });
+  const web = await createWebServer({ db, port: 0 });
+  t.after(async () => {
+    await web.close();
+    db.close();
+  });
+  for (const platform of ['darwin', 'linux']) {
     const { spawn, calls } = fakeSpawn();
-    assert.equal(await openInBrowser(URL_A, dbPath, { platform, spawn }), true);
-    assert.deepEqual(calls.map((c) => [c.cmd, c.args, c.opts.windowsVerbatimArguments]), [[cmd, [URL_A], false]]);
+    assert.equal(await openInBrowser(web.loginUrl, dbPath, { platform, spawn }), true);
+    assertOpened(calls.map((c) => [c.cmd, ...c.args]), web.loginUrl, dbPath, platform);
+    assert.equal(calls[0].opts.windowsVerbatimArguments, false);
+    assert.equal(await statusOf(calls[0].args[0]), 302, 'o link abre o dashboard');
   }
   assert.ok(!fs.existsSync(dashboardShortcutFile(dbPath)));
+});
+
+test('openInBrowser fora do Windows não abre nada se quem atende na porta não é um dashboard desta versão', async (t) => {
+  const { dbPath } = setup(t);
+  const asked = [];
+  const other = http.createServer((req, res) => {
+    asked.push(req.headers.authorization);
+    res.end('{"code":"file:///Applications/Calculator.app"}');
+  });
+  await once(other.listen(0, '127.0.0.1'), 'listening');
+  t.after(() => other.close());
+  const { port } = other.address();
+  const open = async (url) => {
+    const { spawn, calls } = fakeSpawn();
+    const logs = [];
+    assert.equal(await openInBrowser(url, dbPath, { platform: 'darwin', spawn, log: (...a) => logs.push(a.join(' ')) }), false);
+    assert.equal(calls.length, 0);
+    return logs.join('\n');
+  };
+  assert.match(await open(`http://${'c'.repeat(24)}.localhost:${port}/?t=abc123`), /resposta inesperada/);
+  assert.deepEqual(asked, ['Bearer abc123']);
+  // só um dashboard antigo grava 127.0.0.1, e ele não sabe dar o código: o token nem sai daqui
+  assert.match(await open(`http://127.0.0.1:${port}/?t=abc123`), /versão anterior/);
+  assert.equal(asked.length, 1);
 });
 
 test('removeIfOwned apaga só o atalho desta execução; ausente não é erro', (t) => {
@@ -226,15 +275,15 @@ test('removeIfOwned apaga só o atalho desta execução; ausente não é erro', 
   removeIfOwned(shortcut, ours); // já não existe
 });
 
-test('--web --open pede a abertura e o --open-web pede de novo, com o atalho no Windows', async (t) => {
+test('--web --open pede a abertura e o --open-web pede de novo: com o atalho no Windows, com um link de uso único fora dele', async (t) => {
   const { dbPath, start } = webSetup(t);
   const { url, stderr } = await start(['--open']);
   await waitFor(() => intercepted(stderr()).length > 0, `o --open chama o spawn: ${stderr()}`);
-  assert.deepEqual(intercepted(stderr()), [expectedOpen(url, dbPath)]);
+  assertOpened(intercepted(stderr()), url, dbPath);
   if (process.platform === 'win32') assert.equal(fs.readFileSync(dashboardShortcutFile(dbPath), 'utf8'), shortcutContent(url));
   const r = spawnSync(process.execPath, [...NO_SPAWN, CLI, '--open-web', '--db', dbPath], { encoding: 'utf8', timeout: 10_000 });
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(intercepted(r.stderr), [expectedOpen(url, dbPath)]);
+  assertOpened(intercepted(r.stderr), url, dbPath);
 });
 
 test('--open-web sai com 1 quando não consegue gravar dashboard.url', { skip: process.platform !== 'win32' && 'atalho só no Windows' }, (t) => {
@@ -254,8 +303,7 @@ test('--web --open sem conseguir gravar o atalho avisa e segue no ar', { skip: p
   // a gravação do atalho é síncrona e vem logo depois da URL no stdout; o aviso chega no mesmo tique
   await waitFor(() => /não consegui gravar dashboard\.url/.test(stderr()), 'avisa');
   assert.deepEqual(intercepted(stderr()), [], 'não chama o explorer');
-  const res = await fetch(url, { redirect: 'manual' });
-  assert.ok(res.status < 500, `o dashboard responde (status ${res.status})`);
+  assert.equal(await statusOf(url), 302, 'o dashboard responde');
 });
 
 test('--web troca um dashboard-url.txt antigo e oculto', { skip: process.platform !== 'win32' && 'atributo só no Windows' }, async (t) => {
