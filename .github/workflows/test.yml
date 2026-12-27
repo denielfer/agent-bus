@@ -1,0 +1,38 @@
+name: testes
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  testes:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows é a plataforma principal (cmd /c, PowerShell, pid/EPERM); Ubuntu pega o que for só de Windows.
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # zero dependências: não há npm ci
+      # limite por passo: um processo filho esquecido vivo prende o arquivo de teste (o --test-timeout é por teste)
+      - name: npm test
+        run: npm test
+        timeout-minutes: 8
+      - name: npm run conformance
+        run: npm run conformance
+        timeout-minutes: 8

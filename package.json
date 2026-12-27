@@ -1,0 +1,22 @@
+{
+  "name": "agent-bus",
+  "version": "0.1.0",
+  "description": "MCP broker local 1:1 entre agentes (Claude Desktop, Claude Code, Antigravity, Gemini CLI).",
+  "type": "module",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "agent-bus": "src/cli.js"
+  },
+  "scripts": {
+    "start": "node src/cli.js",
+    "web": "node src/cli.js --web",
+    "http": "node src/cli.js --http",
+    "print-config": "node src/cli.js --print-config",
+    "test": "node --test --test-concurrency=1 --test-timeout=60000 \"test/*.test.js\"",
+    "conformance": "node --test --test-concurrency=1 --test-timeout=60000 conformance/conformance.test.js"
+  }
+}

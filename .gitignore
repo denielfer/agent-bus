@@ -1,0 +1,15 @@
+node_modules/
+*.db
+*.db-wal
+*.db-shm
+*.log
+.env
+launchers.json
+peers.json
+worker.json
+worker.db*
+run-logs/
+run-mcp/
+dashboard-url.txt
+dashboard.url
+.claude/

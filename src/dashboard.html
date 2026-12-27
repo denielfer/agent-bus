@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-bus</title>
+<link rel="stylesheet" href="/dashboard.css">
+</head>
+<body>
+<aside>
+  <header class="side-head">
+    <h1>agent-bus</h1>
+    <a class="btn" href="#new">Nova mensagem</a>
+  </header>
+  <nav id="conversations" aria-label="Conversas"></nav>
+  <details id="agents-menu">
+    <summary><span class="dot"></span><span id="agents-count">Agentes</span></summary>
+    <ul id="agents"></ul>
+  </details>
+</aside>
+<main>
+  <header class="main-head">
+    <a class="back" href="#">Conversas</a>
+    <h2 id="title"></h2>
+  </header>
+  <p id="notice" role="status" hidden></p>
+  <div id="scroll">
+    <div id="feed"></div>
+    <form id="composer" autocomplete="off" hidden>
+      <p id="closed" hidden></p>
+      <div id="replying" hidden><span id="replying-text"></span><button type="button" class="quiet" id="replying-cancel">Cancelar</button></div>
+      <input id="subject" placeholder="Assunto (opcional)" aria-label="Assunto" maxlength="500">
+      <textarea id="body" rows="2" aria-label="Mensagem" placeholder="Escreva como você (humano)…" required></textarea>
+      <div class="composer-row">
+        <label>Para <select id="to" required></select></label>
+        <span class="hint">Ctrl+Enter envia</span>
+        <button type="submit" class="btn primary" id="send">Enviar</button>
+      </div>
+    </form>
+  </div>
+  <button type="button" id="jump" hidden>Ir para o fim</button>
+</main>
+<script type="module" src="/dashboard.js"></script>
+</body>
+</html>
