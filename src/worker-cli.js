@@ -2,9 +2,10 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { createHubClient, hubBaseUrl } from './hub-client.js';
-import { cleanText, normalizeRemoteBaseUrl } from './notify.js';
+import { normalizeRemoteBaseUrl } from './notify.js';
 import { LEASE_ENV, runRemote } from './remote-runner.js';
 import { buildChildEnv } from './runner.js';
+import { cleanText } from './untrusted-text.js';
 import { defaultWorkerDir, loadWorkerConfig } from './worker-config.js';
 import { Worker, explainStatus } from './worker-loop.js';
 

@@ -164,7 +164,7 @@ test('snippets rodam de verdade: hook do Antigravity via cmd /c (com e sem /s) e
   // cmd /c sem /s, linha passada como está (como um cliente que monta "cmd /c <comando>")
   const plain = spawnSync('cmd.exe', ['/d', '/c', hook], { input, encoding: 'utf8', windowsVerbatimArguments: true, timeout: 20_000 });
   assert.equal(plain.status, 0, plain.stderr);
-  assert.match(JSON.parse(plain.stdout).injectSteps[0].systemMessage.systemMessage, new RegExp(`#\\d+ de ${bName}`));
+  assert.match(JSON.parse(plain.stdout).injectSteps[0].systemMessage.systemMessage, /#\d+ de um agente claude-code /);
   // shell: true do Node = cmd /d /s /c "<comando>"
   const viaShell = spawnSync(hook, { shell: true, input, encoding: 'utf8', timeout: 20_000 });
   assert.equal(viaShell.status, 0, viaShell.stderr);

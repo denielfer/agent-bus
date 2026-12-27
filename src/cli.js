@@ -9,6 +9,7 @@ import { McpServer } from './mcp-core.js';
 import { runStdio } from './transport-stdio.js';
 import { BusSession, RUN_TOOL_DEFINITIONS, TOOL_DEFINITIONS, buildInstructions, buildRunInstructions, takeCallerKeyFromEnv } from './tools.js';
 import { watchCommand } from './config-snippets.js';
+import { logText } from './untrusted-text.js';
 import { EXIT, FORMATS, checkTarget, readHookInput, runCheck, runRemoteCheck, runRemoteWatch, runWatch } from './notify.js';
 import { LOCAL_PREFIX_ENV, PEER_TOKEN_ENV, resolveLocalPrefix } from './peers.js';
 import { keepExpiring } from './retention.js';
@@ -26,7 +27,7 @@ process.stderr.on('error', () => {
 const log = (...a) => {
   if (stderrBroken) return;
   try {
-    process.stderr.write(`[agent-bus ${process.pid}] ${a.map((x) => (x instanceof Error ? x.stack : String(x))).join(' ')}\n`);
+    process.stderr.write(`[agent-bus ${process.pid}] ${a.map(logText).join(' ')}\n`);
   } catch {
     stderrBroken = true;
   }
@@ -413,6 +414,8 @@ async function runCheckMode(dbPath, args) {
   if (error) log('--check falhou (saída vazia para não bloquear o hook):', error.message);
   process.stdout.write(output);
   process.exitCode = 0;
+  // uma conexão que não se completou (VPN fora do ar) seguraria o processo por 10 s, e o hook só tem 5
+  if (error) setTimeout(() => process.exit(), 100).unref();
 }
 
 async function runWatchMode(dbPath, args) {
