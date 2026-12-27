@@ -7,6 +7,7 @@ import { LEASE_ENV, runRemote } from './remote-runner.js';
 import { buildChildEnv } from './runner.js';
 import { defaultWorkerDir, loadWorkerConfig } from './worker-config.js';
 import { Worker, explainStatus } from './worker-loop.js';
+import { logSharedFolders, sharedFolderWarnings } from './shared-folder.js';
 
 export const WORKER_TOKEN_ENV = 'AGENT_BUS_WORKER_TOKEN';
 
@@ -28,7 +29,12 @@ export async function runWorkerMode(args, { version, log }) {
   if (!token) throw new Error(`defina ${WORKER_TOKEN_ENV} com a chave deste worker`);
   const ac = new AbortController();
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) process.on(sig, () => ac.abort());
-  await new Worker({ baseUrl, token, dir, version, takeover: args.takeover, signal: ac.signal, log }).run();
+  logSharedFolders(dir, log, { signal: ac.signal });
+  try {
+    await new Worker({ baseUrl, token, dir, version, takeover: args.takeover, signal: ac.signal, log }).run();
+  } finally {
+    ac.abort(); // a conferência das pastas não segura um worker que já parou
+  }
   log('worker encerrado; runs em andamento seguem até o fim');
 }
 
@@ -68,6 +74,7 @@ export async function runCheckWorkerMode(args, { out }) {
   } catch (err) {
     report('configuração', err.message);
   }
+  for (const w of await sharedFolderWarnings(dir)) out(`${w}\n`);
   if (!token) report('chave', `defina ${WORKER_TOKEN_ENV}`);
   else {
     // GET numa rota que só aceita POST: 405 prova que a chave foi aceita, sem registrar nada no hub

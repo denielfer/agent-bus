@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { RUN_LOGS_DIR, pidAlive, runLogPath } from './db.js';
+import { createPrivate, makePrivate } from './private-file.js';
 
 const DAY_MS = 86_400_000;
 const KEEP_MS = 14 * DAY_MS;
@@ -17,8 +18,10 @@ export class WorkerState {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.file = path.join(dir, 'worker.db');
     this.now = now;
+    createPrivate(this.file);
     this.db = new DatabaseSync(this.file);
     this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
+    makePrivate(this.file);
     this.db.exec(`CREATE TABLE IF NOT EXISTS runs (
       id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL, launcher TEXT NOT NULL,
       created_at INTEGER NOT NULL, deadline_at INTEGER NOT NULL, pid INTEGER, ended_at INTEGER)`);

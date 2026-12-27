@@ -40,13 +40,14 @@ const RETRY_AFTER_RM = new Set(['EPERM', 'EACCES', 'EBUSY']);
  * funciona quando o outro compartilha exclusão.
  *
  * Um link no lugar (symlink, junção ou hardlink) sai antes: gravar por cima poria o token também no
- * outro nome. A 2ª gravação usa `wx` e falha em vez de seguir um link criado depois do rm. Entre o
+ * outro nome. No Linux e no macOS, também sai o arquivo que outras contas leem: o `mode` só vale para um novo. A 2ª gravação usa `wx` e falha em vez de seguir um link criado depois do rm. Entre o
  * lstat e a 1ª gravação ainda sobra uma janela, mas quem consegue usá-la escreve na pasta do banco
  * e já lê o próprio banco.
  */
 export function writeTokenFile(file, content) {
   const st = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (st && (st.isSymbolicLink() || st.nlink > 1)) fs.rmSync(file);
+  const isOpen = process.platform !== 'win32' && st?.mode & 0o077;
+  if (st && (st.isSymbolicLink() || st.nlink > 1 || isOpen)) fs.rmSync(file);
   // O mode é só o bit de somente leitura no Windows; quem protege o token é a ACL da pasta.
   try {
     fs.writeFileSync(file, content, { mode: 0o600 });

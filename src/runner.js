@@ -66,6 +66,8 @@ export function buildChildEnv(launcherEnv = {}, baseEnv = process.env, platform 
 export function writeRunMcpConfig({ dbPath, runId, runToken, cliPath = DEFAULT_CLI_PATH, nodePath = process.execPath }) {
   const dir = path.join(path.dirname(path.resolve(dbPath)), RUN_MCP_DIR);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // se outra conta criou esta pasta antes, falha aqui: ela trocaria o arquivo, que diz o que o agente executa
+  if (process.platform !== 'win32') fs.chmodSync(dir, 0o700);
   const file = path.join(dir, `run-${runId}-${randomBytes(6).toString('hex')}.json`);
   const payload = {
     mcpServers: {

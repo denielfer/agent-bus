@@ -8,8 +8,8 @@ const DAY_MS = 86_400_000;
 const BROKER_HARD_RETENTION_MS = 30 * DAY_MS;
 /** Linhas por leva em cada tabela. As de brokers são pequenas: vão 10 vezes isto. */
 export const RETENTION_BATCH = 2_000;
-/** E no máximo isto de texto: apagar uma mensagem lê todas as páginas dela, e soltar uma resposta a regrava. */
-const RETENTION_BATCH_BYTES = 16 * 1024 * 1024;
+/** E no máximo isto de texto: apagar uma mensagem sobrescreve todas as páginas dela, e soltar uma resposta a regrava. */
+const RETENTION_BATCH_BYTES = 4 * 1024 * 1024;
 /** Folga entre as levas, somando todos os processos: vários limpando juntos ocupariam a trava de escrita. */
 const STEP_MS = 1_000;
 /** Sem nada vencido, cada processo confere de novo depois disto, ou de até o dobro. */
@@ -69,15 +69,15 @@ function expireAgentsTx(db, cutoff) {
   return false;
 }
 
-/** Runs encerrados, com o log. Todos de uma vez: são poucos, porque cada launcher tem cota por dia. */
+/** Runs encerrados, com o log. Todos de uma vez, no fim da limpeza: são poucos, porque cada launcher tem cota por dia. */
 function expireRunsTx(db, cutoff) {
   const old = db.stmt(`SELECT id FROM runs WHERE status IN (${RUN_FINAL.map(() => '?').join(',')}) AND ended_at < ?`).all(...RUN_FINAL, cutoff);
   for (const { id } of old) {
     if (db.path !== ':memory:') {
       try {
         fs.unlinkSync(runLogPath(db.path, id)); // recalculado: nunca apaga o que o log_path gravado apontar
-      } catch {
-        /* já não existe */
+      } catch (err) {
+        if (err.code !== 'ENOENT') continue; // em uso: a linha fica, e a próxima limpeza tenta de novo
       }
     }
     db.stmt('DELETE FROM runs WHERE id = ?').run(id);
@@ -95,7 +95,7 @@ export function expireTx(db, { gapMs = STEP_MS } = {}) {
     const cutoff = now - days * DAY_MS;
     isMore = expireMessagesTx(db, cutoff) || isMore;
     isMore = expireAgentsTx(db, cutoff) || isMore;
-    expireRunsTx(db, cutoff);
+    if (!isMore) expireRunsTx(db, cutoff);
   }
   if (isMore) db.saveSetting('last_expire_at', Date.now());
   return isMore;
@@ -116,6 +116,8 @@ export function keepExpiring(db, { stepMs = STEP_MS, restMs = REST_MS, log = () 
       isMore = err?.code === 'busy'; // outro processo gravando: tenta de novo logo
       if (!isMore && !stopped) log('falha na limpeza do banco:', err?.message ?? err);
     }
+    // o -wal ainda tem cópias do texto apagado, também do que outro processo apagou; se alguém o estiver lendo, fica para a próxima
+    if (!isMore && !stopped) db.checkpoint('TRUNCATE');
     schedule(isMore ? stepMs : restMs);
   };
   schedule(stepMs);

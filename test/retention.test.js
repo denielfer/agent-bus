@@ -62,7 +62,7 @@ test('a leva também para pelo tamanho do texto, e a mensagem muito respondida s
   const db = open();
   fill(db, 40, { days: 20, body: 'x'.repeat(1024 * 1024) });
   assert.equal(await step(db), true);
-  assert.equal(count(db), 24, '16 MiB por leva');
+  assert.equal(count(db), 36, '4 MiB por leva');
   await expireAll(db);
   assert.equal(count(db), 0);
 
@@ -75,6 +75,18 @@ test('a leva também para pelo tamanho do texto, e a mensagem muito respondida s
   await expireAll(db);
   assert.equal(db.getMessage(asked), undefined);
   assert.equal(count(db), RETENTION_BATCH + 10, 'as respostas, que não venceram, ficam');
+});
+
+test('o texto vencido sai também dos bytes do arquivo e do -wal', async (t) => {
+  const { dbPath, open, fill, count } = setup(t);
+  const db = open();
+  fill(db, 50, { days: 20, body: 'TEXTO-VENCIDO '.repeat(600) });
+  const isOnDisk = () => ['', '-wal'].some((end) => fs.readFileSync(dbPath + end).includes('TEXTO-VENCIDO'));
+  assert.ok(isOnDisk());
+  t.after(keepExpiring(db, { stepMs: 1 }));
+  for (let i = 0; i < 200 && (count(db) || isOnDisk()); i++) await delay(20);
+  assert.equal(count(db), 0);
+  assert.equal(isOnDisk(), false);
 });
 
 test('um processo por vez: se outro acabou de limpar, a leva espera a folga', async (t) => {
@@ -96,6 +108,7 @@ test('o temporizador insiste com o banco ocupado, sobrevive a um erro e para qua
   let calls = 0;
   const logged = [];
   const db = {
+    checkpoint: () => {},
     withTransactionAsync: async () => {
       const outcome = outcomes[calls++];
       if (outcome) throw outcome;
