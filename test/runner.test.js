@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AgentBusDB, hashRunToken, runLogPath } from '../src/db.js';
 import { BusSession } from '../src/tools.js';
+import { superviseChild } from '../src/run-child.js';
 import { buildChildEnv, killProcessTree, runRun, spawnRunner } from '../src/runner.js';
 import { delay, tempDir } from './helpers.js';
 
@@ -401,6 +402,25 @@ test('cancelamento cooperativo: requestCancel encerra o filho via poll, marca ca
   const inbox = await session.call('read_inbox', { agent_name: agyName });
   assert.equal(inbox.count, 1);
   assert.match(inbox.messages[0].body, /status=cancelled/);
+});
+
+test('SIGHUP no runner encerra o filho e conta como cancelado', async () => {
+  const store = { started: async () => true, poll: () => ({ active: true }), beat: () => true };
+  const before = process.listenerCount('SIGHUP');
+  const outcome = superviseChild({
+    cmd: { command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'], cwd: process.cwd(), stdin: null },
+    env: process.env,
+    store,
+    logWriter: { write() {} },
+    timeoutMs: 20_000,
+    pollMs: 1_000,
+    heartbeatMs: 1_000,
+    graceMs: 200,
+  });
+  await waitFor(() => process.listenerCount('SIGHUP') > before);
+  process.emit('SIGHUP');
+  assert.equal((await outcome).reason, 'cancelled');
+  assert.ok(process.listenerCount('SIGHUP'), 'um segundo sinal não mata o runner antes de ele gravar o desfecho');
 });
 
 test('teto de log trunca saída grande e token inválido recusa sem spawnar filho', async (t) => {

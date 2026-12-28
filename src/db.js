@@ -1249,14 +1249,19 @@ export class AgentBusDB {
       .sort(byIdAsc);
   }
 
+  /** Quantas mensagens da thread vêm antes desta. */
+  countBefore(threadId, id) {
+    return this.stmt('SELECT COUNT(*) AS n FROM messages WHERE thread_id = ? AND id < ?').get(threadId, id).n;
+  }
+
   /**
    * Threads mais recentes numa consulta só (o dashboard chama a cada mudança). As das últimas 24 h entram uma de cada dono
    * por vez, contando quem a começou, e as mais antigas, depois. O que uma pessoa de fora tem além de meia lista fica para o
-   * fim: quem abre conversas sem parar não tira as dos outros.
+   * fim: quem abre conversas sem parar não tira as dos outros. `truncated` no array se ficou alguma de fora.
    */
   listThreads(limit = 50) {
     const today = this.stmt('SELECT id FROM messages WHERE created_at > ? ORDER BY created_at LIMIT 1').get(this.now() - DAY_MS)?.id ?? Infinity;
-    return this.stmt(
+    const threads = this.stmt(
       `WITH g AS (
          SELECT thread_id, COUNT(*) AS message_count, MIN(id) AS first_id, MAX(id) AS last_id,
                 (SELECT from_agent FROM messages f WHERE f.thread_id = m.thread_id ORDER BY id LIMIT 1) AS starter
@@ -1295,6 +1300,8 @@ export class AgentBusDB {
         first_preview: t.first_preview ?? '',
         is_notice: Boolean(t.is_notice),
       }));
+    threads.truncated = threads.length === limit && Boolean(this.stmt('SELECT DISTINCT thread_id FROM messages LIMIT 1 OFFSET ?').get(limit));
+    return threads;
   }
 
 

@@ -11,7 +11,7 @@ import { BusSession } from '../src/tools.js';
 import { EventEmitter, once } from 'node:events';
 import { createWebServer, MAX_SSE_CLIENTS, readJson } from '../src/web-server.js';
 import { renderMarkdown } from '../src/dashboard-markdown.js';
-import { renderAgent, renderConversation, renderMessage } from '../src/dashboard-render.js';
+import { feedHint, listHint, renderAgent, renderConversation, renderMessage } from '../src/dashboard-render.js';
 import { delay, tempDir, until } from './helpers.js';
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
@@ -453,6 +453,33 @@ test('/api/state dá nome à conversa e traz os runs dela mesmo quando antigos',
   assert.equal(st.runs.some((r) => r.id === old.id), false);
   st = (await request({ path: `/api/state?thread_id=${first.thread_id}`, headers: bearer })).json;
   assert.equal(st.runs.filter((r) => r.id === old.id).length, 1);
+});
+
+test('o painel avisa se falta o começo da conversa aberta, mesmo fora da lista, e se há conversas que a lista não mostra', async (t) => {
+  const { db, request, gemName } = await setup(t);
+  const write = (threadId, n = 1) =>
+    db.txSync(() => {
+      for (let i = 0; i < n; i++) db.sendMessageTx({ from: 'human', to: gemName, threadId, body: 'x', via: 'dashboard' });
+    });
+  const writeToOthers = (n) => {
+    for (let i = 0; i < n; i++) write(`outra-${i}`);
+  };
+  const page = async () => {
+    const st = (await request({ path: '/api/state?thread_id=longa', headers: { authorization: `Bearer ${TOKEN}` } })).json;
+    return { isListed: st.threads.some((x) => x.thread_id === 'longa'), list: listHint(st), feed: feedHint(st) };
+  };
+
+  write('longa', 200);
+  writeToOthers(49);
+  assert.deepEqual(await page(), { isListed: true, list: '', feed: '' }, 'no limite dos dois, cabe tudo');
+
+  write('longa');
+  writeToOthers(50);
+  assert.deepEqual(await page(), {
+    isListed: false,
+    list: 'A lista mostra só 50 conversas; há mais.',
+    feed: 'Mostrando as 200 mensagens mais recentes de 201.',
+  });
 });
 
 test('código do dashboard não usa APIs que interpretam HTML', () => {

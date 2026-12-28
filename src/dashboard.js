@@ -1,6 +1,6 @@
 // Lado navegador do dashboard: rota no hash, estado do servidor e o que se repinta. O desenho de cada
 // peça está em dashboard-render.js e dashboard-run.js (textContent; nada de HTML em string).
-import { conversationTitle, dayKey, describeNow, el, formatDay, isActive, isRunAgent, renderAgent, renderConversation, renderMessage, shortName } from './dashboard-render.js';
+import { conversationTitle, dayKey, describeNow, el, feedHint, formatDay, isActive, isRunAgent, listHint, renderAgent, renderConversation, renderMessage, shortName } from './dashboard-render.js';
 import { reveal } from './dashboard-markdown.js';
 import { RunBlock } from './dashboard-run.js';
 
@@ -112,6 +112,9 @@ function reconcile(box, items) {
   const old = box.keyed ?? new Map();
   const keyed = new Map();
   const sel = document.getSelection();
+  // o que saiu vai antes: no caminho do cursor, faria todos os seguintes mudarem de lugar, e isso perde a rolagem, a seleção e o foco
+  const kept = new Set(items.map((it) => it.key));
+  for (const [key, { node }] of old) if (!kept.has(key)) node.remove();
   let cursor = box.firstChild;
   for (const it of items) {
     let entry = old.get(it.key);
@@ -149,6 +152,9 @@ function render() {
 
 const runsOf = (threadId) => state.runs.filter((r) => r.thread_id === threadId);
 
+/** Linha de aviso na lista ou na conversa. Sem texto, nenhum item. */
+const hint = (key, text) => (text ? [{ key, sig: text, render: () => el(document, 'p', 'empty', text) }] : []);
+
 function renderSidebar() {
   const heading = (key, text) => ({ key, sig: text, render: () => el(document, 'h2', '', text) });
   const live = [];
@@ -171,8 +177,9 @@ function renderSidebar() {
     group = label;
     rest.push(item);
   }
-  const empty = { key: '\u0000vazio', sig: '', render: () => el(document, 'p', 'empty', 'Nenhuma conversa ainda. Elas aparecem aqui quando um agente manda uma mensagem ou cria um subagente.') };
-  reconcile($('conversations'), live.length || rest.length ? [...(live.length ? [heading('\u0000live', 'Trabalhando agora'), ...live] : []), ...rest] : [empty]);
+  rest.push(...hint('\u0000limite', listHint(state)));
+  const empty = hint('\u0000vazio', 'Nenhuma conversa ainda. Elas aparecem aqui quando um agente manda uma mensagem ou cria um subagente.');
+  reconcile($('conversations'), live.length || rest.length ? [...(live.length ? [heading('\u0000live', 'Trabalhando agora'), ...live] : []), ...rest] : empty);
 }
 
 function renderAgents() {
@@ -205,7 +212,7 @@ function renderMain() {
   $('subject').hidden = route.view !== 'new';
   if (route.view === 'thread') {
     const thread = state.threads.find((t) => t.thread_id === route.id);
-    $('title').textContent = reveal(thread ? conversationTitle(thread) : (state.messages[0]?.subject ?? 'Conversa'));
+    $('title').textContent = reveal(thread ? conversationTitle(thread) : (state.messages[0]?.subject || 'Conversa'));
     keepScroll(() => renderFeed());
     if (changed) openAt();
   } else {
@@ -242,7 +249,8 @@ function renderFeed() {
     if (byTask.has(m.id)) items.push(block(byTask.get(m.id)));
   }
   items.push(...loose.map(block));
-  if (!items.length) items.push({ key: 'vazio', sig: '', render: () => el(document, 'p', 'empty', 'Esta conversa não tem mensagens guardadas.') });
+  items.unshift(...hint('antigas', feedHint(state)));
+  if (!items.length) items.push(...hint('vazio', 'Esta conversa não tem mensagens guardadas.'));
   reconcile($('feed'), items);
 }
 
