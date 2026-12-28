@@ -324,6 +324,23 @@ test('retenção: runs encerrados antigos saem junto com o log; nada fora de run
   assert.equal(fs.existsSync(outroLog), true);
 });
 
+test('retenção: o log que não dá para apagar segura só a linha dele, até a próxima limpeza', async (t) => {
+  const ctx = setup(t, { max_concurrent: 3 });
+  const g = await caller(ctx);
+  await g.session.call('start_agent', { from: g.name, launcher: 'claude', task: 'a' });
+  await g.session.call('start_agent', { from: g.name, launcher: 'claude', task: 'b' });
+  g.db.finishRun(1, { status: 'done' });
+  g.db.finishRun(2, { status: 'done' });
+  const log1 = g.db.getRun(1).log_path;
+  fs.mkdirSync(log1, { recursive: true }); // uma pasta no lugar do log recusa o unlink em qualquer sistema, como um arquivo em uso no Windows
+  ctx.clock.advance(15 * 86_400_000);
+  await expireAll(g.db); // e não repete sem fim
+  assert.deepEqual(g.db.listRuns().map((r) => r.id), [1]);
+  fs.rmdirSync(log1);
+  await expireAll(g.db);
+  assert.equal(g.db.listRuns().length, 0);
+});
+
 test('isRunLogPath: só dentro de run-logs ao lado do banco', (t) => {
   const { dir, cleanup } = tempDir();
   t.after(cleanup);

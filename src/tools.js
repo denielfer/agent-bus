@@ -239,6 +239,8 @@ export const TOOL_DEFINITIONS = [
 
 /** Tools de um agente de run: sem start_agent (profundidade 1), nem aparece no tools/list. */
 export const RUN_TOOL_DEFINITIONS = TOOL_DEFINITIONS.filter((t) => t.name !== 'start_agent');
+/** O que ouve quem a chamar mesmo assim. */
+export const RUN_REFUSED_TOOLS = new Map([['start_agent', 'start_agent não existe dentro de um run: um agente iniciado não inicia outro.']]);
 
 // ---------- validação de argumentos ----------
 

@@ -421,6 +421,17 @@ test('MCP de um run por stdio (token no env, como no arquivo de MCP): instruçõ
   assert.equal(ok.data.task_message.body, 'tarefa via stdio');
 });
 
+test('o MCP comum aberto dentro de um run (AGENT_BUS_IN_RUN) não oferece start_agent, e recusa a chamada dizendo por quê', async (t) => {
+  const { spawnClient } = setup(t);
+  const c = await spawnClient({ AGENT_BUS_IN_RUN: '3' });
+  const names = (await c.request('tools/list')).result.tools.map((x) => x.name);
+  assert.deepEqual(names, ['register_agent', 'list_agents', 'send_message', 'read_inbox', 'get_thread']);
+  const from = (await c.call('register_agent', { name: 'claude-code', provider: 'claude-code' })).data.effective_name;
+  const { error } = await c.request('tools/call', { name: 'start_agent', arguments: { from, launcher: 'claude', task: 'x' } });
+  assert.equal(error.code, -32602);
+  assert.match(error.message, /dentro de um run/);
+});
+
 test('--check fica calado dentro de um run (AGENT_BUS_IN_RUN): o aviso é da sessão interativa', async (t) => {
   const { dir, cleanup } = tempDir();
   const dbPath = path.join(dir, 'bus.db');

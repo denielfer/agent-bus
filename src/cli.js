@@ -7,11 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { AgentBusDB } from './db.js';
 import { McpServer } from './mcp-core.js';
 import { runStdio } from './transport-stdio.js';
-import { BusSession, RUN_TOOL_DEFINITIONS, TOOL_DEFINITIONS, buildInstructions, buildRunInstructions, takeCallerKeyFromEnv } from './tools.js';
+import { BusSession, RUN_REFUSED_TOOLS, RUN_TOOL_DEFINITIONS, TOOL_DEFINITIONS, buildInstructions, buildRunInstructions, takeCallerKeyFromEnv } from './tools.js';
 import { watchCommand } from './config-snippets.js';
 import { EXIT, FORMATS, checkTarget, readHookInput, runCheck, runRemoteCheck, runRemoteWatch, runWatch } from './notify.js';
 import { LOCAL_PREFIX_ENV, PEER_TOKEN_ENV, resolveLocalPrefix } from './peers.js';
 import { keepExpiring } from './retention.js';
+import { logSharedFolders, sharedFolderWarnings } from './shared-folder.js';
 import { dashboardShortcutFile, dashboardUrlFile, isShortcutFor, openInBrowser, removeIfOwned, writeTokenFile } from './browser.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -223,6 +224,8 @@ function openDb(dbPath, { ephemeral = false } = {}) {
 
 function runMcpStdio(dbPath) {
   const runToken = process.env.AGENT_BUS_RUN_TOKEN || undefined;
+  // sem o token é o MCP comum do usuário, que o programa do agente iniciado carregou por conta própria
+  const isInRun = Boolean(runToken || process.env.AGENT_BUS_IN_RUN);
   // MCP de um agente de run: efêmero, não aplica retenção (ela fica com os processos de longa duração,
   // como os MCPs dos clientes e o dashboard)
   const db = openDb(dbPath, { ephemeral: Boolean(runToken) });
@@ -295,7 +298,8 @@ function runMcpStdio(dbPath) {
     instructions: runToken
       ? buildRunInstructions()
       : buildInstructions({ watchCommand: watchCommand({ nodePath: process.execPath, cliPath: fileURLToPath(import.meta.url), dbPath }) }),
-    tools: runToken ? RUN_TOOL_DEFINITIONS : TOOL_DEFINITIONS,
+    tools: isInRun ? RUN_TOOL_DEFINITIONS : TOOL_DEFINITIONS,
+    refused: isInRun ? RUN_REFUSED_TOOLS : undefined,
     callTool: (name, args, ctx) => session.call(name, args, ctx),
     send: transport.write,
     log,
@@ -354,6 +358,7 @@ async function runWeb(dbPath, { port = 8765, open = false }) {
   process.stdout.write(`agent-bus dashboard: ${web.loginUrl}\n(${how}; o endereço e a chave valem só para esta execução)\n`);
   // falha só vai ao log: o dashboard segue no ar
   if (open) await openInBrowser(web.loginUrl, dbPath, { log });
+  logSharedFolders(path.dirname(dbPath), log);
 }
 
 async function runHttp(dbPath, { port = 8766, host = '127.0.0.1', sessionTtlS = 1800 }) {
@@ -390,6 +395,7 @@ async function runHttp(dbPath, { port = 8766, host = '127.0.0.1', sessionTtlS = 
   };
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) process.on(sig, stop);
   process.stdout.write(`agent-bus MCP HTTP: ${srv.mcpUrl}\n(autenticação Bearer via peers.json; dashboard continua só local em --web)\n`);
+  logSharedFolders(path.dirname(dbPath), log);
 }
 
 const heartbeatTtlMs = () => envInt('AGENT_BUS_HEARTBEAT_TTL_MS', 30_000, 30_000, 86_400_000);
@@ -487,6 +493,11 @@ async function runWorkerModes(args) {
   }
 }
 
+/** Só avisa: o código de saída continua o da conferência do arquivo. */
+async function warnSharedFolders(dbPath) {
+  for (const w of await sharedFolderWarnings(path.dirname(dbPath))) process.stderr.write(`${w}\n`);
+}
+
 async function main() {
   let args;
   const argv = process.argv.slice(2);
@@ -521,6 +532,7 @@ Reinicie o cliente depois de pôr a chave no env dele.
   }
   if (args.mode === 'check-launchers') {
     const { loadLaunchers } = await import('./launchers.js');
+    await warnSharedFolders(dbPath);
     try {
       const cfg = loadLaunchers(dbPath);
       const names = [...cfg.launchers.keys()];
@@ -548,6 +560,7 @@ Reinicie o cliente depois de pôr a chave no env dele.
   }
   if (args.mode === 'check-peers') {
     const { loadPeers } = await import('./peers.js');
+    await warnSharedFolders(dbPath);
     try {
       const cfg = loadPeers(dbPath);
       if (!cfg.exists) {

@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { createPrivate, makePrivate } from './private-file.js';
 import { removeRunLog } from './run-log.js';
 
 export const MAX_HOPS = 20;
@@ -465,7 +466,10 @@ export class AgentBusDB {
    */
   constructor({ path: dbPath, retentionDays, now, mono, heartbeatTtlMs = DEFAULT_HEARTBEAT_TTL_MS, runStaleConfirmMs = RUN_STALE_CONFIRM_MS } = {}) {
     if (!dbPath) throw new Error('AgentBusDB: path obrigatório');
-    if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true, mode: 0o700 });
+    if (dbPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true, mode: 0o700 });
+      createPrivate(dbPath);
+    }
     this.path = dbPath;
     this.now = now ?? (() => Date.now());
     // relógio monotônico deste processo; com relógio injetado (testes), o mesmo relógio
@@ -479,7 +483,9 @@ export class AgentBusDB {
     this.closed = false;
     retrySync(() => this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`));
     retrySync(() => this.db.exec('PRAGMA journal_mode = WAL;'));
-    retrySync(() => this.db.exec('PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;'));
+    if (dbPath !== ':memory:') makePrivate(dbPath);
+    // secure_delete vale só para esta conexão: sem ele, o texto apagado continuaria nos bytes do arquivo
+    retrySync(() => this.db.exec('PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;'));
     retrySync(() => this.db.exec(SCHEMA));
     retrySync(() => this.migrate());
     this.checkpoint('PASSIVE');

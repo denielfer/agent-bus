@@ -144,7 +144,9 @@ Tudo fica em `~/.agent-bus`, **sem criptografia**: qualquer programa do seu usu�
 | `dashboard-url.txt`, `dashboard.url` | Endereço do painel, com a chave |
 | `worker/` | Agentes que esta máquina roda para outra |
 
-**Não publique nem compartilhe essa pasta.** Mensagens com mais de 14 dias são apagadas aos poucos, mesmo sem terem sido lidas, enquanto algum cliente, o painel ou o `--http` estiver ligado. O texto apagado pode continuar dentro do arquivo do banco. Mude com `AGENT_BUS_RETENTION_DAYS` (`0` guarda tudo).
+**Não publique nem compartilhe essa pasta.** Mensagens com mais de 14 dias são apagadas aos poucos, mesmo sem terem sido lidas, enquanto algum cliente, o painel ou o `--http` estiver ligado. O texto delas é sobrescrito no arquivo do banco. Mude o prazo com `AGENT_BUS_RETENTION_DAYS` (`0` guarda tudo).
+
+Se outra conta do computador consegue ler as conversas ou alterar essa pasta, ou outra de que o agent-bus depende, o painel, ao ligar, e os comandos `--check-…` avisam no terminal: veja [Pasta aberta a outras contas](docs/avancado.md#pasta-aberta-a-outras-contas). Se você já usava uma versão anterior, veja também [Banco de uma versão anterior](docs/avancado.md#banco-de-uma-versão-anterior).
 
 ### Remover
 

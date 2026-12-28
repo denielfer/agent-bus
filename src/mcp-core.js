@@ -37,15 +37,17 @@ export class McpServer {
    * @param {{name: string, version: string}} opts.serverInfo
    * @param {string} [opts.instructions]
    * @param {Array} opts.tools definições (tools/list)
+   * @param {Map<string, string>} [opts.refused] tools que existem, mas não aqui: nome → o que dizer a quem as chamar mesmo assim
    * @param {(name: string, args: object, ctx: {signal: AbortSignal, progress?: Function}) => Promise<object>} opts.callTool
    * @param {(msg: object, onLost?: () => Promise<number>) => void} opts.send escreve uma mensagem JSON-RPC no transporte, que
    *   chama onLost se souber que ela não saiu inteira
    * @param {(...a: any[]) => void} [opts.log]
    */
-  constructor({ serverInfo, instructions, tools, callTool, send, log = () => {} }) {
+  constructor({ serverInfo, instructions, tools, refused = new Map(), callTool, send, log = () => {} }) {
     this.serverInfo = serverInfo;
     this.instructions = instructions;
     this.tools = tools;
+    this.refused = refused;
     this.callTool = callTool;
     this.send = send;
     this.log = log;
@@ -143,7 +145,7 @@ export class McpServer {
   async handleToolCall(id, params) {
     const name = params.name;
     if (typeof name !== 'string' || !this.tools.some((t) => t.name === name)) {
-      return this.fail(id, ERR.INVALID_PARAMS, `Tool desconhecida: ${name}`);
+      return this.fail(id, ERR.INVALID_PARAMS, this.refused.get(name) ?? `Tool desconhecida: ${name}`);
     }
     if (this.inflight.size >= MAX_INFLIGHT) {
       const payload = { error: `Muitas chamadas em andamento neste processo (máx. ${MAX_INFLIGHT}); tente de novo.`, code: 'too_many_requests' };
