@@ -40,11 +40,14 @@ Uso:
                                                     servidor MCP Streamable HTTP (/mcp) + /api/watch + /api/check
                                                     para Claude Code Cloud e outros PCs (exige peers.json; dashboard
                                                     continua separado em --web e só em loopback)
-  node src/cli.js --web [--port 8765] [--host 127.0.0.1] [--open] [--db <arquivo>]
-                                                    dashboard local (imprime a URL com o token e a grava em
-                                                    dashboard-url.txt, ao lado do banco; --open abre o navegador,
-                                                    no Windows por um atalho dashboard.url na mesma pasta)
-  node src/cli.js --open-web [--db <arquivo>]       abre no navegador o dashboard que já está no ar
+  node src/cli.js --web [--port 8765] [--open] [--db <arquivo>]
+                                                    dashboard local, só nesta máquina, em 127.0.0.1 e ::1 (--host não
+                                                    muda isso). O endereço é outro a cada execução: abra pela URL
+                                                    impressa, que leva o token e fica também em dashboard-url.txt, ao
+                                                    lado do banco. --open abre o navegador: no Windows por um atalho
+                                                    dashboard.url na mesma pasta, nos outros por um link que vale uma
+                                                    vez e por 1 minuto
+  node src/cli.js --open-web [--db <arquivo>]       abre no navegador, do mesmo jeito, o dashboard que já está no ar
   node src/cli.js --print-config [--db <arquivo>]   snippets de configuração dos clientes (locais e remotos)
   node src/cli.js --watch (--agent <nome> | --provider <p>) [--timeout <s>] [--debounce-ms <ms>]
                   [--parent-pid <pid>] [--after-id <id>] [--db <arquivo> | --url <http(s)://...>]
@@ -83,8 +86,8 @@ Ambiente:
   AGENT_BUS_WORKER_TOKEN     chave deste worker no servidor (--worker e --check-worker)
 `;
 
-// O dashboard confere o Host contra 127.0.0.1/localhost/[::1]; escutar em outra interface exporia
-// a porta à rede e ainda devolveria 403 para a própria URL impressa.
+// O dashboard sempre escuta em 127.0.0.1 e ::1, seja qual for o --host. Um endereço da rede é recusado para ninguém achar
+// que ele atende outra máquina.
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 
 /** Inteiro de argumento dentro de [min, max]. */
@@ -318,10 +321,10 @@ async function runOpenWeb(dbPath) {
   if (!(await openInBrowser(url, dbPath, { log }))) process.exitCode = 1;
 }
 
-async function runWeb(dbPath, { port = 8765, host = '127.0.0.1', open = false }) {
+async function runWeb(dbPath, { port = 8765, open = false }) {
   const { createWebServer } = await import('./web-server.js');
   const db = openDb(dbPath);
-  const web = await createWebServer({ db, port, host });
+  const web = await createWebServer({ db, port, log });
   const stopExpiring = keepExpiring(db, { log });
   const urlFile = dashboardUrlFile(dbPath);
   let stopping = false;
@@ -346,7 +349,9 @@ async function runWeb(dbPath, { port = 8765, host = '127.0.0.1', open = false })
   } catch (err) {
     log('não consegui gravar dashboard-url.txt:', err.message);
   }
-  process.stdout.write(`agent-bus dashboard: ${web.loginUrl}\n(abra este link; o token vale só para esta execução)\n`);
+  // fora do Windows, o clique passa a URL pela linha de comando do navegador, que outras contas leem
+  const how = process.platform === 'win32' ? 'abra este link' : 'copie e cole no navegador: clicar pode mostrar a chave a outras contas deste computador';
+  process.stdout.write(`agent-bus dashboard: ${web.loginUrl}\n(${how}; o endereço e a chave valem só para esta execução)\n`);
   // falha só vai ao log: o dashboard segue no ar
   if (open) await openInBrowser(web.loginUrl, dbPath, { log });
 }

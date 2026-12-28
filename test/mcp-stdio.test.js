@@ -373,6 +373,7 @@ test('dashboard grava a URL de login ao lado do banco; --open-web sem dashboard 
     });
     proc.on('exit', () => reject(new Error('o dashboard saiu antes de imprimir a URL')));
   });
+  assert.match(url, /^http:\/\/[0-9a-f]{24}\.localhost:\d+\/\?t=[0-9a-f]{48}$/);
   assert.equal(fs.readFileSync(path.join(dir, 'dashboard-url.txt'), 'utf8').trim(), url);
   proc.kill();
   await exited;

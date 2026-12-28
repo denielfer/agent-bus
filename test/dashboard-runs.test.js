@@ -25,9 +25,7 @@ async function setup(t) {
     db.close();
     cleanup();
   });
-  const host = `127.0.0.1:${web.port}`;
-  const origin = `http://${host}`;
-  const cookie = `${web.cookieName}=${TOKEN}`;
+  const { host, origin } = web;
   const bearer = { authorization: `Bearer ${TOKEN}` };
   const request = (opts = {}) =>
     new Promise((resolve, reject) => {
@@ -50,6 +48,7 @@ async function setup(t) {
       if (body !== undefined) req.write(typeof body === 'string' ? body : JSON.stringify(body));
       req.end();
     });
+  const cookie = (await request({ path: `/?t=${TOKEN}` })).headers['set-cookie'][0].split(';')[0];
 
   const makeRun = ({ launcher = 'claude', caller = callerName, status = 'running', wrapperPid = process.pid } = {}) =>
     db.txSync(() => {
@@ -148,7 +147,7 @@ test('POST /api/runs/:id/stop exige CSRF (Origin/Sec-Fetch-Site), pede cancelame
   assert.equal((await request({ method: 'GET', path: `/api/runs/${active.id}/stop`, headers: bearer })).status, 405);
   assert.equal((await request({ method: 'POST', path: `/api/runs/${active.id}/stop`, headers: { cookie } })).status, 403, 'cookie sem Origin');
   assert.equal(
-    (await request({ method: 'POST', path: `/api/runs/${active.id}/stop`, headers: { cookie, origin: 'http://127.0.0.1:9999' } })).status,
+    (await request({ method: 'POST', path: `/api/runs/${active.id}/stop`, headers: { cookie, origin: origin.replace(/\d+$/, '9999') } })).status,
     403,
     'Origin de outra porta',
   );

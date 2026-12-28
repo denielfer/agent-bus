@@ -6,12 +6,14 @@ import { RunBlock } from './dashboard-run.js';
 
 const $ = (id) => document.getElementById(id);
 const MAX_FULL = 50;
+const ENDED = 'esta aba não vale mais: o dashboard parou ou foi ligado de novo, ou alguém usou o mesmo link depois de você. Copie a URL que está no terminal e cole numa aba nova: o que você digitou continua nesta. Se não tiver o terminal, rode node src/cli.js --open-web';
 let state = null;
 let route = { view: 'home' }; // home | thread { id } | new { to }
 let shown = null; // conversa pintada na tela (thread_id, '\u0000new' ou null)
 let requestSeq = 0; // descarta respostas que chegam depois de uma troca de conversa
 let loading = false;
 let pending = false;
+let ended = false; // o servidor não aceita mais esta aba: insistir não adianta
 let replyTo = null; // mensagem que está sendo respondida
 let wanted = null; // quem recebe: pedido na rota ou na resposta, ou escolhido à mão; null = o padrão da conversa
 let painted = null; // o `wanted` que o campo mostra agora
@@ -60,7 +62,9 @@ async function loadState() {
   try {
     const qs = route.view === 'thread' ? `?thread_id=${encodeURIComponent(route.id)}` : '';
     const res = await fetch(`/api/state${qs}`, { credentials: 'same-origin' });
-    if (res.status === 403) throw new Error('a sessão expirou; abra o dashboard de novo pelo link do terminal ou por quem o iniciou');
+    // sem JSON, quem atende na porta já é outro programa. A aba volta a valer se a pessoa entrar de novo em outra: o cookie é um só
+    ended = res.status === 403 || !res.headers.get('content-type')?.startsWith('application/json');
+    if (ended) throw new Error(ENDED);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const next = await res.json();
     if (seq !== requestSeq) return;
@@ -138,8 +142,9 @@ function render() {
   renderSidebar();
   renderAgents();
   renderMain();
-  const active = state.runs.filter(isActive).length;
-  document.title = active ? `(${active}) agent-bus` : 'agent-bus';
+  const active = state.runs.filter(isActive);
+  for (const r of active) showActivity(r.id, r.activity); // a aba sem canal de eventos só recebe o andamento por aqui
+  document.title = active.length ? `(${active.length}) agent-bus` : 'agent-bus';
 }
 
 const runsOf = (threadId) => state.runs.filter((r) => r.thread_id === threadId);
@@ -363,7 +368,7 @@ $('body').addEventListener('keydown', (ev) => {
 $('composer').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   if (!$('body').value.trim() || !$('to').value) return;
-  const isNew = route.view === 'new';
+  const isNew = shown === '\u0000new'; // vale a conversa que está na tela: a do endereço pode ainda não ter carregado
   $('send').disabled = true;
   try {
     const res = await fetch('/api/messages', {
@@ -375,7 +380,7 @@ $('composer').addEventListener('submit', async (ev) => {
         subject: isNew ? $('subject').value : '',
         body: $('body').value,
         reply_to: replyTo?.id,
-        thread_id: !isNew && !replyTo ? route.id : undefined,
+        thread_id: !isNew && !replyTo ? shown : undefined,
       }),
     });
     const data = await res.json();
@@ -411,17 +416,31 @@ setInterval(() => {
   for (const b of blocks.values()) if (isActive(b.run)) b.tick();
 }, 1000);
 
-const events = new EventSource('/api/events');
-events.addEventListener('changed', () => loadState());
-events.addEventListener('activity', (ev) => {
-  for (const { id, activity } of JSON.parse(ev.data).runs) {
-    const run = state?.runs.find((r) => r.id === id);
-    if (run) run.activity = activity;
-    const line = document.querySelector(`.conv-now[data-run-id="${Number(id)}"]`);
-    if (line) line.textContent = reveal(describeNow(activity));
-    blocks.get(id)?.activity(activity);
-  }
-});
-events.addEventListener('error', () => setNotice('Sem conexão com o dashboard. Tentando de novo…'));
-events.addEventListener('open', () => setNotice(''));
+/** O que um agente iniciado está fazendo, na lista e na conversa. */
+function showActivity(id, activity) {
+  const line = document.querySelector(`.conv-now[data-run-id="${Number(id)}"]`);
+  if (line) line.textContent = reveal(describeNow(activity));
+  blocks.get(id)?.activity(activity);
+}
+
+function listen() {
+  const events = new EventSource('/api/events');
+  events.addEventListener('changed', () => loadState());
+  events.addEventListener('activity', (ev) => {
+    for (const { id, activity } of JSON.parse(ev.data).runs) {
+      const run = state?.runs.find((r) => r.id === id);
+      if (run) run.activity = activity;
+      showActivity(id, activity);
+    }
+  });
+  events.addEventListener('error', () => {
+    if (events.readyState !== EventSource.CLOSED) return setNotice('Sem conexão com o dashboard. Tentando de novo…');
+    // o servidor recusou o canal, e o navegador não tenta mais sozinho: loadState avisa se a sessão acabou; se não, vale insistir
+    loadState();
+    const retry = () => setTimeout(() => (ended ? retry() : listen()), 5_000);
+    retry();
+  });
+  events.addEventListener('open', () => setNotice(''));
+}
+listen();
 go();

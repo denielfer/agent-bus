@@ -1,18 +1,26 @@
 // Dashboard local (--web): só HTTP para humanos; o MCP fica no stdio.
-import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { setImmediate as nextLoop } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { RunActivityStore, openRunLog } from './activity.js';
 import { BusError, KINDS, RUN_ACTIVE, runLogPath, toEnvelope } from './db.js';
+import { oneAtATime } from './http-pace.js';
 import { configuredModel, getLauncher, streamsOutput } from './launchers.js';
+import { listenOnLoopback } from './loopback.js';
 import { LOG_FILE_MAX_BYTES } from './run-log.js';
+import { WebSessions } from './web-sessions.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 2 * 1024 * 1024;
-/** Conexões SSE simultâneas; acima disso, 503. */
-export const MAX_SSE_CLIENTS = 16;
+/** Conexões SSE simultâneas; acima disso, 503. O navegador abre 6 por endereço, e uma precisa sobrar para os pedidos das abas. */
+export const MAX_SSE_CLIENTS = 5;
+/**
+ * Voltas do laço entre dois pedidos do navegador, somando todas as conexões. Quem chega para entrar não espera por elas: com mil
+ * abertas, esperaria por todas. São várias porque, no Linux, cada volta só aceita uma conexão nova.
+ */
+const LOOPS_PER_REQUEST = 20;
 /** Bytes pendentes num cliente SSE lento antes de derrubá-lo. */
 const SSE_MAX_BUFFERED = 256 * 1024;
 /** Arquivos por mensagem na prévia do dashboard (100 × 1 KiB × 200 mensagens pesaria demais). */
@@ -111,18 +119,32 @@ export function readRaw(req, maxBody, { isPatient = true, onSize = () => null } 
  * @param {object} opts
  * @param {import('./db.js').AgentBusDB} opts.db
  * @param {number} [opts.port] 0 = porta livre (testes)
- * @param {string} [opts.host]
  * @param {string} [opts.token]
+ * @param {string} [opts.label] começo do endereço desta execução, `<label>.localhost`
  * @param {number} [opts.sseIntervalMs]
+ * @param {(...args: unknown[]) => void} [opts.log] avisos no terminal
  */
-export async function createWebServer({ db, port = 8765, host = '127.0.0.1', token = crypto.randomBytes(24).toString('hex'), sseIntervalMs = 350 }) {
+export async function createWebServer({
+  db,
+  port = 8765,
+  token = crypto.randomBytes(24).toString('hex'),
+  label = crypto.randomBytes(12).toString('hex'),
+  sseIntervalMs = 350,
+  log = () => {},
+}) {
   const files = Object.fromEntries(Object.entries(STATIC).map(([route, s]) => [route, { ...s, body: fs.readFileSync(path.join(here, s.file)) }]));
-  const sockets = new Set();
   const sseClients = new Set();
   const activity = new RunActivityStore(db.path);
-  let allowedHosts = new Set();
-  let allowedOrigins = new Set();
+  let ownHost = null;
+  let ownOrigin = null;
+  let loopbackHosts = new Set();
   let cookieName = '';
+  const sessionOf = new WeakMap(); // conexão → sessão do cookie
+  const sessions = new WebSessions({
+    onEnd: (session) => {
+      for (const s of listening.sockets) if (sessionOf.get(s) === session) s.destroy(); // eventos e envios pela metade também
+    },
+  });
 
   const send = (res, status, body, headers = {}) => {
     const isJson = typeof body !== 'string' && !Buffer.isBuffer(body);
@@ -135,12 +157,17 @@ export async function createWebServer({ db, port = 8765, host = '127.0.0.1', tok
   };
   const forbid = (res, why) => send(res, 403, { error: why });
 
-  function authOf(req) {
+  const hasToken = (req) => {
     const auth = req.headers.authorization;
-    if (auth?.startsWith('Bearer ') && safeEqual(auth.slice(7), token)) return 'bearer';
-    const c = parseCookies(req.headers.cookie)[cookieName];
-    if (c && safeEqual(c, token)) return 'cookie';
-    return null;
+    return Boolean(auth?.startsWith('Bearer ')) && safeEqual(auth.slice(7), token);
+  };
+
+  function authOf(req) {
+    if (hasToken(req)) return 'bearer';
+    const session = parseCookies(req.headers.cookie)[cookieName];
+    if (!sessions.has(session)) return null;
+    sessionOf.set(req.socket, session);
+    return 'cookie';
   }
 
   function sanitizeRun(r) {
@@ -229,11 +256,11 @@ export async function createWebServer({ db, port = 8765, host = '127.0.0.1', tok
   function checkPostOrigin(req, res, auth) {
     // 5. Origin exato com porta (cookie: obrigatório; Bearer: se vier, tem que bater).
     const origin = req.headers.origin?.toLowerCase();
-    if (auth === 'cookie' && !allowedOrigins.has(origin ?? '')) {
+    if (auth === 'cookie' && origin !== ownOrigin) {
       forbid(res, 'Origin ausente ou não permitido');
       return false;
     }
-    if (auth === 'bearer' && origin !== undefined && !allowedOrigins.has(origin)) {
+    if (auth === 'bearer' && origin !== undefined && origin !== ownOrigin) {
       forbid(res, 'Origin não permitido');
       return false;
     }
@@ -241,6 +268,7 @@ export async function createWebServer({ db, port = 8765, host = '127.0.0.1', tok
   }
 
   let quietUntil = 0;
+  let lastTurn = Promise.resolve();
 
   async function state(threadId) {
     const start = performance.now();
@@ -351,7 +379,11 @@ export async function createWebServer({ db, port = 8765, host = '127.0.0.1', tok
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Cache-Control', 'no-store');
     // 1. Host estrito em TODA requisição (DNS rebinding em GET não manda Origin). Host não diferencia maiúsculas.
-    if (!allowedHosts.has((req.headers.host ?? '').toLowerCase())) return forbid(res, 'Host não permitido');
+    // O navegador só entra pelo endereço desta execução: o cookie e o cache de 127.0.0.1 são de todos os programas da máquina.
+    const host = (req.headers.host ?? '').toLowerCase();
+    if (host !== ownHost && !(loopbackHosts.has(host) && hasToken(req))) {
+      return forbid(res, 'endereço ou chave que não valem: os dois mudam cada vez que o dashboard é ligado. No navegador, abra a URL impressa no terminal. Num script, use 127.0.0.1 com a chave dessa URL em Authorization: Bearer');
+    }
     let url;
     try {
       url = new URL(req.url, `http://${req.headers.host}`);
@@ -359,16 +391,27 @@ export async function createWebServer({ db, port = 8765, host = '127.0.0.1', tok
       return send(res, 400, { error: 'URL inválida' });
     }
 
-    // 2. Login: GET /?t=<token> → cookie HttpOnly + 302.
+    // 2. Login: GET /?t=<token ou código de uso único> → sessão nova em cookie HttpOnly + 302.
     if (req.method === 'GET' && url.pathname === '/' && url.searchParams.has('t')) {
-      if (!safeEqual(url.searchParams.get('t'), token)) return forbid(res, 'token inválido');
-      res.writeHead(302, { 'Set-Cookie': `${cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/`, Location: '/' });
+      const t = url.searchParams.get('t');
+      const { session, isUsed, hasEnded } = safeEqual(t, token) ? { session: sessions.open() } : sessions.redeem(t);
+      if (hasEnded) log('aviso: o link do --open foi usado duas vezes. Outra conta deste computador pode ter entrado no dashboard, e esse acesso acabou. Para abrir de novo, copie a URL impressa aqui e cole no navegador');
+      if (isUsed) return forbid(res, 'link já usado: outra pessoa pode ter entrado com ele, e a sessão aberta assim acaba de cair. Copie a URL impressa no terminal e cole no navegador');
+      if (!session) return forbid(res, 'link inválido ou vencido: abra pela URL impressa no terminal');
+      res.writeHead(302, { 'Set-Cookie': `${cookieName}=${session}; HttpOnly; SameSite=Strict; Path=/`, Location: '/' });
       return res.end();
     }
 
     // 3. Autenticação: cookie ou Bearer.
     const auth = authOf(req);
     if (!auth) return forbid(res, 'não autenticado: abra a URL com ?t=<token> impressa no terminal');
+
+    if (auth === 'cookie') {
+      await (lastTurn = lastTurn.then(async () => {
+        for (let i = 0; i < LOOPS_PER_REQUEST; i++) await nextLoop();
+      }));
+      if (res.destroyed) return;
+    }
 
     // 4. /api/*: Sec-Fetch-Site, se presente, tem que ser same-origin.
     if (url.pathname.startsWith('/api/')) {
@@ -434,6 +477,13 @@ export async function createWebServer({ db, port = 8765, host = '127.0.0.1', tok
       if (result === 'already_finished') return send(res, 200, { run, already_finished: true });
       return send(res, 200, { run, requested: true, ...(result === 'closed' ? { closed_without_runner: true } : {}) });
     }
+    if (url.pathname === '/api/login-code') {
+      if (req.method !== 'POST') return send(res, 405, { error: 'Method Not Allowed' }, { Allow: 'POST' });
+      // quem entrou com um código que leu não pode tirar outro: ele continuaria dentro depois que a sessão caísse
+      if (auth !== 'bearer') return forbid(res, 'o código de login só sai com o token');
+      if (!checkPostOrigin(req, res, auth)) return;
+      return send(res, 200, { code: sessions.newCode() });
+    }
     if (req.method === 'GET' && url.pathname === '/api/events') return openEvents(req, res);
     if (req.method === 'GET' && url.pathname === '/api/message') {
       const raw = url.searchParams.get('id') ?? '';
@@ -491,41 +541,34 @@ export async function createWebServer({ db, port = 8765, host = '127.0.0.1', tok
     return send(res, 404, { error: 'Not Found' });
   }
 
-  const server = http.createServer((req, res) => {
+  // uma fila de pedidos na mesma conexão ocuparia o dashboard inteiro, e o navegador da pessoa ficaria sem resposta
+  const onRequest = oneAtATime((req, res) =>
     handler(req, res).catch((err) => {
       if (!res.headersSent) send(res, 500, { error: String(err?.message ?? err) });
       else res.destroy();
-    });
-  });
-  server.on('connection', (s) => {
-    sockets.add(s);
-    s.on('close', () => sockets.delete(s));
-  });
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, host, resolve);
-  });
-  const p = server.address().port;
-  allowedHosts = new Set([`127.0.0.1:${p}`, `localhost:${p}`, `[::1]:${p}`]);
-  // na porta 80 o navegador omite ":80" no Host e no Origin
-  if (p === 80) for (const h of ['127.0.0.1', 'localhost', '[::1]']) allowedHosts.add(h);
-  allowedOrigins = new Set([...allowedHosts].map((h) => `http://${h}`));
+    }),
+  );
+  const listening = await listenOnLoopback(onRequest, port);
+  const p = listening.port;
+  const withPort = (h) => (p === 80 ? h : `${h}:${p}`); // na porta 80 o navegador omite ":80" no Host e no Origin
+  ownHost = withPort(`${label}.localhost`);
+  ownOrigin = `http://${ownHost}`;
+  loopbackHosts = new Set(['127.0.0.1', 'localhost', '[::1]'].flatMap((h) => [withPort(h), `${h}:${p}`]));
   cookieName = `agent_bus_token_${p}`;
-  const shownHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host.includes(':') ? `[${host}]` : host;
 
   return {
-    server,
     port: p,
     token,
+    host: ownHost,
+    origin: ownOrigin,
     cookieName,
-    loginUrl: `http://${shownHost}:${p}/?t=${token}`,
+    loginUrl: `${ownOrigin}/?t=${token}`,
     async close() {
       if (sseTimer) clearInterval(sseTimer);
       sseTimer = null;
       for (const c of sseClients) c.res.end();
       sseClients.clear();
-      for (const s of sockets) s.destroy();
-      await new Promise((r) => server.close(() => r()));
+      await listening.close();
     },
   };
 }
