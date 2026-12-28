@@ -1,6 +1,6 @@
 // Núcleo JSON-RPC 2.0 / MCP (servidor), independente de transporte.
 import { BusError } from './db.js';
-import { cleanText } from './notify.js';
+import { cleanText } from './untrusted-text.js';
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 export const LATEST_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0];

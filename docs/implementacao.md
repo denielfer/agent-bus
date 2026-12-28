@@ -15,6 +15,7 @@ Para quem vai ler ou alterar o código. Para usar o agent-bus, veja o [README](.
 | `src/activity.js` | atividade do run ao vivo: parser do `stream-json` (Claude Code e agy), leitura incremental do log, `openRunLog` (recusa links) |
 | `src/tools.js` | as 6 tools (incluindo `start_agent`), schemas planos, identidade por sessão (`Set` + posse por `broker_id`), alias `@<provider>`, esperas com progresso |
 | `src/notify.js` | `--watch` (espera em background) e `--check` (hooks passivos `plain` / `claude-hook` / `antigravity-hook`) |
+| `src/untrusted-text.js` | limpa e corta texto de fora antes de ele ir para o terminal, o log ou o contexto de um agente |
 | `src/mcp-core.js` | JSON-RPC/MCP: negociação de versão, `tools/*`, cancelamento, progresso, sem batch |
 | `src/transport-stdio.js` | uma mensagem por linha, despacho concorrente |
 | `src/peers.js` | leitura, validação, cache por `mtime` e autenticação Bearer de `peers.json` |

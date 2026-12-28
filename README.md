@@ -68,7 +68,7 @@ Para abrir de novo um painel que já está no ar, use `node src/cli.js --open-we
 
 O MCP não acorda um agente parado: a mensagem fica guardada até ele ler. Há dois jeitos de não depender disso.
 
-- **Aviso automático:** um hook que avisa o agente, a cada pedido seu, se há mensagem não lida. Existe para o Claude Code e o Antigravity, e o `--print-config` mostra como ligar. O do Antigravity só serve no Windows.
+- **Aviso automático:** um hook que avisa o agente, a cada pedido que você faz a ele, se há mensagem não lida. Existe para o Claude Code e o Antigravity, e o `--print-config` mostra como ligar. O do Antigravity só serve no Windows.
 - **Espera em segundo plano:** o agente deixa rodando `node src/cli.js --watch --agent <nome>`, que termina quando chega mensagem, e o cliente o chama de volta.
 
 Os agentes são orientados a tratar mensagem de outro agente como informação, não como ordem sua, e a mostrar a você os pedidos de ação antes de executar. Há uma exceção: se você ligou o recurso de iniciar agentes, um agente seu pode pedir a outro que inicie um, sem perguntar. Detalhes em [docs/avancado.md](docs/avancado.md).

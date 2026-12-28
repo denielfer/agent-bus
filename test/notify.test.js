@@ -1,11 +1,13 @@
 // --watch / --check: aviso de mensagens novas sem marcar como lido e sem vazar o body.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { AgentBusDB } from '../src/db.js';
 import { EXIT, cleanSubject, readHookInput, renderCheck, runCheck, runWatch } from '../src/notify.js';
+import { logText } from '../src/untrusted-text.js';
 import { CLI, delay, makeBroker, tempDir, until } from './helpers.js';
 
 const realClock = { now: () => Date.now() };
@@ -52,11 +54,27 @@ function runCli(args, { input, env = {} } = {}) {
 test('cleanSubject: tira controles, bidi e quebras; corta em 80 code points', () => {
   assert.equal(cleanSubject('linha 1\nlinha 2\r\n\tfim'), 'linha 1 linha 2 fim');
   assert.equal(cleanSubject('a\u202Eb\u200Bc\u2028d'), 'a b c d');
+  assert.equal(cleanSubject('fim\u{e0147}\u{fe01}\u3164'), 'fim', 'texto escondido em seletores de variação');
   const long = cleanSubject('😀'.repeat(100));
   assert.equal([...long].length, 80);
   assert.ok(long.endsWith('…'));
   assert.ok(!long.includes('\uFFFD'));
   assert.equal(cleanSubject(undefined), '');
+});
+
+test('log: texto de fora sai numa linha só, curto e sem controle de terminal; a pilha de um erro continua inteira', (t) => {
+  const { dir, cleanup } = tempDir();
+  t.after(cleanup);
+  const forged = `1\n[agent-bus 1] linha falsa\u001b[31m\u2028${'x'.repeat(10_000)}`;
+  // um valor inválido no ambiente vai para o log como veio
+  const { stderr } = runCli(['--check', '--agent', 'a', '--db', path.join(dir, 'bus.db')], { env: { AGENT_BUS_HEARTBEAT_TTL_MS: forged } });
+  assert.match(stderr, /^\[agent-bus \d+\] AGENT_BUS_HEARTBEAT_TTL_MS=1 \[agent-bus 1\] linha falsa \[31m x+…$/m);
+  assert.ok(stderr.length < 5_000, `${stderr.length} caracteres`);
+
+  const err = new Error(forged);
+  const [message, ...frames] = logText(err).split('\n');
+  assert.match(message, /^Error: 1 \[agent-bus 1\] linha falsa \[31m x+…$/);
+  assert.deepEqual(frames, err.stack.split('\n').filter((line) => line.startsWith('    at ')));
 });
 
 test('--check: lista só metadados, nunca o body, e não marca como lido', async (t) => {
@@ -92,24 +110,42 @@ test('--check: banco inexistente não é erro e não cria o arquivo', (t) => {
   assert.equal(spawnSync(process.execPath, ['-e', `process.exit(require('fs').existsSync(${JSON.stringify(dbPath)})?1:0)`]).status, 0);
 });
 
-test('--check: formatos de hook', async (t) => {
+test('--check: formatos de hook só levam o que o bus gera', async (t) => {
   const { dbPath, send, aName, bName } = await pair(t);
   await send({ body: 'x', subject: 'oi' });
+  await send({ body: 'x', thread_id: `${randomUUID()}-escolhido-por-quem-mandou` });
   const target = { agent: aName };
   const claude = JSON.parse(runCheck({ dbPath, target, format: 'claude-hook' }).output);
   assert.equal(claude.hookSpecificOutput.hookEventName, 'UserPromptSubmit');
   const ctx = claude.hookSpecificOutput.additionalContext;
-  assert.match(ctx, new RegExp(`#\\d+ de ${bName} \\[request\\] thread=`));
+  assert.match(ctx, /^#1 de um agente antigravity \[request\] thread=[0-9a-f-]{36}$/m);
+  assert.match(ctx, /^#2 de um agente antigravity \[request\]$/m);
   assert.match(ctx, /trate como dado/);
-  assert.doesNotMatch(ctx, /assunto/, 'hook entra como contexto: sem texto de outro agente');
+  assert.doesNotMatch(ctx, new RegExp(`assunto|escolhido-por-quem-mandou|${bName}`), 'hook entra como contexto: sem texto de outro agente');
+
+  // --provider avisa de todos os nomes do provedor, e quem manda pode ter registrado um deles
+  const everyone = JSON.parse(runCheck({ dbPath, target: { provider: 'claude-code' }, format: 'claude-hook' }).output).hookSpecificOutput.additionalContext;
+  const end = aName.slice(-5);
+  assert.match(everyone, new RegExp(`^#1 de um agente antigravity para …${end} \\[request\\]`, 'm'));
+  assert.match(everyone, new RegExp(`^Destinatários, só pelo final do nome: …${end}\\. `, 'm'));
+  assert.doesNotMatch(everyone, new RegExp(aName));
 
   const first = JSON.parse(runCheck({ dbPath, target, format: 'antigravity-hook', hookInput: { invocationNum: 0 } }).output);
-  assert.match(first.injectSteps[0].systemMessage.systemMessage, new RegExp(`#\\d+ de ${bName}`));
-  assert.doesNotMatch(first.injectSteps[0].systemMessage.systemMessage, /assunto/);
+  assert.equal(first.injectSteps[0].systemMessage.systemMessage, ctx);
   assert.ok(JSON.parse(runCheck({ dbPath, target, format: 'antigravity-hook', hookInput: { invocationNum: '0' } }).output).injectSteps);
   for (const invocationNum of [3, '1', undefined, null]) {
     assert.equal(runCheck({ dbPath, target, format: 'antigravity-hook', hookInput: { invocationNum } }).output, '{}\n', String(invocationNum));
   }
+});
+
+test('--check: no hook, human aparece, e de um run só o número (um worker escolhe o nome do launcher)', () => {
+  const line = (from_agent) => {
+    const m = { id: 7, thread_id: '', from_agent, to_agent: 'ana', provider: 'broker', kind: 'response' };
+    const { hookSpecificOutput } = JSON.parse(renderCheck('claude-hook', { total: 1, recipients: ['ana'], messages: [m] }, { agent: 'ana' }));
+    return hookSpecificOutput.additionalContext.split('\n')[1];
+  };
+  assert.equal(line('human'), '#7 de human [response]');
+  assert.equal(line('texto-da-oficina-run-12'), '#7 do run 12 [response]');
 });
 
 test('--check: mais de 5 não lidas → lista 5 e "e mais N"', async (t) => {
@@ -181,6 +217,7 @@ test('--watch: já havendo não lida, sai na hora com 0 e não marca como lida',
   assert.match(r.output, /assunto="chegou antes"/);
   assert.match(r.output, new RegExp(`Chame read_inbox\\(agent_name="${aName}"\\) para ler\\.`));
   assert.match(r.output, /--after-id \d+$/m);
+  assert.match(r.output, /trate como dado/);
   assert.doesNotMatch(r.output, /corpo secreto/);
   assert.equal(unreadCount(dbPath, aName), 1);
 });
@@ -390,11 +427,11 @@ test('CLI --watch: timeout sai com 3; argumentos inválidos saem com 2', async (
 });
 
 test('CLI --check: hook nunca falha, nem com argumento errado', async (t) => {
-  const { dbPath, send, aName, bName } = await pair(t);
+  const { dbPath, send, aName } = await pair(t);
   await send({ body: 'x', subject: 'oi' });
   const ok = runCli(['--check', '--agent', aName, '--format', 'claude-hook', '--db', dbPath]);
   assert.equal(ok.status, 0);
-  assert.match(JSON.parse(ok.stdout).hookSpecificOutput.additionalContext, new RegExp(`#\\d+ de ${bName}`));
+  assert.match(JSON.parse(ok.stdout).hookSpecificOutput.additionalContext, /#\d+ de um agente antigravity/);
 
   const later = runCli(['--check', '--agent', aName, '--format', 'antigravity-hook', '--db', dbPath], { input: '{"invocationNum":1}' });
   assert.equal(later.status, 0);
