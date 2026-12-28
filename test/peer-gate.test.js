@@ -89,6 +89,18 @@ test('uma devolução não espera a dívida que a anterior criou', { timeout: 5_
   assert.equal(isBack, true);
 });
 
+test('o encerramento espera a devolução do que ia numa resposta descartada', async () => {
+  const gate = new PeerGate({ send: () => {} });
+  let isBack = false;
+  gate.discard('joao', async () => {
+    await delay(20); // o banco preso por outro processo
+    isBack = true;
+    return 0;
+  });
+  await gate.drain(1_000);
+  assert.equal(isBack, true);
+});
+
 test('o encerramento não espera para sempre por uma devolução, e avisa no log', async () => {
   const logged = [];
   const gate = new PeerGate({ send: () => {}, log: (line) => logged.push(line) });

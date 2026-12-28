@@ -9,7 +9,7 @@ import { MAX_RPC_ITEMS, parseJson } from './json-limit.js';
 import { ERR, McpServer, SUPPORTED_PROTOCOL_VERSIONS, hasId, isId, isProgressToken } from './mcp-core.js';
 import { EXIT, FORMATS, checkTarget, runCheck, runWatch } from './notify.js';
 import { PeerGate } from './peer-gate.js';
-import { authenticateBearerHeader, createPeersLoader } from './peers.js';
+import { KEY_REVOKED, authenticateBearerHeader, createPeersLoader } from './peers.js';
 import { BusSession, RUN_TOOL_DEFINITIONS, TOOL_DEFINITIONS, buildInstructions } from './tools.js';
 import { createWorkerRoutes, isRunPath, isWorkerPath } from './worker-routes.js';
 
@@ -123,7 +123,7 @@ export async function createMcpHttpServer({
 
   /** @type {Map<string, any>} sessionId → HttpSession */
   const sessions = new Map();
-  /** Esperas em andamento em /api/watch: { peerId, target }. */
+  /** Esperas em andamento em /api/watch: { peerId, target, peer, res }. */
   const watches = new Set();
   const sockets = new Set();
   let listeningPort = port;
@@ -140,15 +140,35 @@ export async function createMcpHttpServer({
     res.end(payload);
   };
 
+  /** Sem o arquivo também é erro: pode ser um editor no meio da gravação, e ninguém deve ouvir que a chave dele não vale mais. */
+  const readPeers = () => {
+    const cfg = peersLoader();
+    if (!cfg.exists) throw new Error(`${cfg.file} não existe`);
+    return cfg;
+  };
   /** O motivo exato fica no log: ele cita outras entradas, caminhos e trechos do arquivo. */
   const loadPeersForRequest = () => {
     try {
-      return peersLoader();
+      return readPeers();
     } catch (err) {
       log('peers.json inválido em tempo de execução:', err?.message ?? err);
       throw new BusError('Configuração de peers inválida no servidor (use --check-peers).', 'invalid_peers');
     }
   };
+
+  const hasKey = (cfg, peer) => cfg.peers.get(peer.id)?.hash === peer.hash;
+  /**
+   * A chave deste pedido saiu do peers.json, ou mudou, desde que ele entrou? Arquivo ilegível ou ausente não conta: pode ser um
+   * editor no meio da gravação. Se ele foi mesmo apagado, a manutenção encerra tudo em segundos.
+   */
+  const isRevoked = (peer) => {
+    try {
+      return !hasKey(readPeers(), peer);
+    } catch {
+      return false;
+    }
+  };
+  const sendUnauthorized = (res, error) => send(res, 401, { error }, { 'WWW-Authenticate': 'Bearer realm="agent-bus"' });
 
   const gate = new PeerGate({ send, limits, log });
   const workerRoutes = createWorkerRoutes({ db, peersLoader: loadPeersForRequest, send, gate, claimWaitMs, pollMs: watchPollMs });
@@ -220,6 +240,7 @@ export async function createMcpHttpServer({
       owner: peer.id,
       namePrefix: peer.prefix,
       allowStartAgent: peer.allowStartAgent,
+      isRevoked: () => isRevoked(peer),
       callerKey: peer.allowStartAgent ? callerKey ?? undefined : undefined,
       pollMs,
       progressIntervalMs,
@@ -438,6 +459,15 @@ export async function createMcpHttpServer({
         keepAliveTimer.unref?.();
       };
 
+      /** Fim sem a resposta da ferramenta: a chave saiu do peers.json, ou a sessão acabou. */
+      const endEarly = (revoked = isRevoked(peer)) => {
+        const error = revoked ? KEY_REVOKED : 'sessão encerrada';
+        if (!isSse) return revoked ? sendUnauthorized(res, error) : send(res, 503, { error });
+        // o status já saiu: sem uma resposta JSON-RPC, o cliente esperaria até o prazo dele
+        writeSseChunk(res, `event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: reqId, error: { code: ERR.INVALID_REQUEST, message: error } })}\n\n`);
+        res.end();
+      };
+
       if (acceptsSse && msg.method !== 'initialize' && sseUpgradeAfterMs > 0) {
         upgradeTimer = setTimeout(startSse, sseUpgradeAfterMs);
         upgradeTimer.unref?.();
@@ -454,6 +484,11 @@ export async function createMcpHttpServer({
           if (finished) return;
           finished = true;
           cleanup();
+          if (isRevoked(peer)) {
+            gate.discard(session.peerId, onLost);
+            endEarly(true);
+            return resolve();
+          }
           const json = JSON.stringify(replyMsg);
           const body = Buffer.from(isSse ? `event: message\ndata: ${json}\n\n` : json);
           const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Mcp-Session-Id': session.id };
@@ -465,8 +500,7 @@ export async function createMcpHttpServer({
           finished = true;
           cleanup();
           try {
-            if (!res.headersSent) send(res, 503, { error: 'sessão encerrada' });
-            else res.end();
+            endEarly();
           } catch {
             /* nada */
           }
@@ -563,7 +597,7 @@ export async function createMcpHttpServer({
     }
     const ac = new AbortController();
     res.on('close', () => ac.abort());
-    const watch = { peerId: peer.id, target };
+    const watch = { peerId: peer.id, target, peer, res };
     watches.add(watch);
     try {
       const watched = watchedBrokers([watch]);
@@ -583,6 +617,7 @@ export async function createMcpHttpServer({
         turn: () => gate.turns.take(peer.id, { signal: ac.signal }),
       });
       if (ac.signal.aborted || res.writableEnded) return;
+      if (isRevoked(peer)) return sendUnauthorized(res, KEY_REVOKED);
       if (result.code === EXIT.MESSAGE) {
         return send(res, 200, result.output, {
           'X-Bus-Exit': '0',
@@ -628,6 +663,7 @@ export async function createMcpHttpServer({
     } else if (url.searchParams.has('invocation_num')) {
       hookInput = { invocationNum: url.searchParams.get('invocation_num') };
     }
+    if (!hasKey(loadPeersForRequest(), peer)) return sendUnauthorized(res, KEY_REVOKED); // o corpo pode ter demorado a chegar
     try {
       const { output } = runCheck({
         db: db.db,
@@ -674,17 +710,10 @@ export async function createMcpHttpServer({
       return send(res, 503, { error: err.message });
     }
 
-    if (isRunPath(url.pathname)) return workerRoutes.handleRun(req, res, url, peersCfg); // autentica pelo lease do run
+    if (isRunPath(url.pathname)) return workerRoutes.handleRun(req, res, url); // autentica pelo lease do run
 
     const peer = authenticateBearerHeader(peersCfg, req.headers.authorization);
-    if (!peer) {
-      return send(
-        res,
-        401,
-        { error: 'Não autenticado: informe Authorization: Bearer <chave>.' },
-        { 'WWW-Authenticate': 'Bearer realm="agent-bus"' },
-      );
-    }
+    if (!peer) return sendUnauthorized(res, 'Não autenticado: informe Authorization: Bearer <chave>.');
 
     if (peer.allowWorker !== isWorkerPath(url.pathname)) return send(res, 403, { error: 'Esta chave não dá acesso a esta rota.' });
     gate.open(peer.id, res);
@@ -708,6 +737,7 @@ export async function createMcpHttpServer({
   // Manutenção periódica: expira sessões HTTP ociosas, derruba peers revogados, manda keep-alive nos GET SSE
   // e reconcilia runs mortos.
   let sinceSseKeepAlive = 0;
+  let wasMissing = false;
   const maintain = () => {
     const now = Date.now();
     const pushKeepAlive = (sinceSseKeepAlive += heartbeatIntervalMs) >= sseKeepAliveMs;
@@ -715,7 +745,9 @@ export async function createMcpHttpServer({
 
     let peersCfg = null;
     try {
-      peersCfg = peersLoader();
+      const cfg = peersLoader();
+      if (cfg.exists || wasMissing) peersCfg = cfg; // ausente em duas voltas seguidas: foi mesmo apagado
+      wasMissing = !cfg.exists;
     } catch {
       /* erro já aparece nas requests; não derruba sessões por erro de digitação temporário */
     }
@@ -755,7 +787,14 @@ export async function createMcpHttpServer({
       }
     }
 
-    if (peersCfg) workerRoutes.closeRevoked(peersCfg).catch(() => {});
+    if (peersCfg) {
+      workerRoutes.closeRevoked(peersCfg).catch(() => {});
+      for (const w of watches) {
+        if (hasKey(peersCfg, w.peer)) continue;
+        watches.delete(w);
+        sendUnauthorized(w.res, KEY_REVOKED); // fechar a resposta encerra a espera
+      }
+    }
     if (db.anyRunnerDead()) {
       db.withTransactionAsync(() => db.reconcileRunsTx()).catch(() => {});
     }

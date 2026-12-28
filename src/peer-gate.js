@@ -131,10 +131,21 @@ export class PeerGate {
    * mensagens que iam nela e diz quantos bytes regravou.
    */
   deliver(peerId, res, status, body, headers, onLost) {
-    const sending = this.write(peerId, res, status, body, headers)
-      .catch((err) => this.fail(res, err))
-      .then((isSent) => isSent || !onLost || this.giveBack(peerId, onLost))
-      .finally(() => this.sending.delete(sending));
+    return this.track(
+      this.write(peerId, res, status, body, headers)
+        .catch((err) => this.fail(res, err))
+        .then((isSent) => isSent || !onLost || this.giveBack(peerId, onLost)),
+    );
+  }
+
+  /** Devolve à caixa o que ia numa resposta que não vai mais sair. */
+  discard(peerId, onLost) {
+    if (onLost) this.track(this.giveBack(peerId, onLost));
+  }
+
+  /** O encerramento espera por isto antes de o banco fechar. */
+  track(work) {
+    const sending = work.finally(() => this.sending.delete(sending));
     this.sending.add(sending);
     return sending;
   }

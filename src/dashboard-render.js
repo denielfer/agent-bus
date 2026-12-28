@@ -87,6 +87,9 @@ export function describeNow(activity) {
   return plainTitle(now.label) || 'Pensando…';
 }
 
+/** Quem assina uma nota do próprio bus. Nome de agente não tem espaço: nenhum imita este. */
+const noticeAuthor = (doc) => el(doc, 'span', 'who', 'aviso do agent-bus');
+
 /** Item da lista: título, quem conversa com quem e, se há um subagente trabalhando, o que ele faz agora. */
 export function renderConversation(doc, thread, runs = [], { selected = false, now = Date.now() } = {}) {
   const active = runs.filter(isActive);
@@ -97,7 +100,8 @@ export function renderConversation(doc, thread, runs = [], { selected = false, n
   const top = el(doc, 'span', 'conv-top');
   top.append(el(doc, 'span', 'conv-title', conversationTitle(thread)), el(doc, 'span', 'conv-when', active.length ? '' : formatWhen(thread.last_at, now)));
   const people = el(doc, 'span', 'conv-people');
-  const names = [...new Map(thread.participants.map((n) => [shortName(n), n])).values()];
+  if (thread.is_notice) people.append(noticeAuthor(doc));
+  const names = thread.is_notice ? [] : [...new Map(thread.participants.map((n) => [shortName(n), n])).values()];
   names.forEach((n, i) => {
     if (i) people.append(el(doc, 'span', 'sep', 'e'));
     people.append(who(doc, n));
@@ -116,6 +120,9 @@ export function renderConversation(doc, thread, runs = [], { selected = false, n
 
 // ---------- agentes ----------
 
+/** De quem é um agente de fora desta máquina. O começo do nome não prova: os de `ana-estudio` também começam com `ana-`. */
+const ownerLabel = (owner) => (owner && owner !== 'local' ? `de ${owner}` : '');
+
 const AGENT_STATUS = { online: 'conectado', waiting: 'esperando resposta', offline: 'desconectado' };
 
 export function renderAgent(doc, agent) {
@@ -124,7 +131,7 @@ export function renderAgent(doc, agent) {
   a.href = `#new=${encodeURIComponent(agent.name)}`;
   const idle = agent.is_stale && agent.status !== 'offline' ? 'sem atividade há um tempo' : '';
   const unread = agent.unread_count ? `${agent.unread_count} não ${agent.unread_count === 1 ? 'lida' : 'lidas'}` : '';
-  a.append(el(doc, 'span', 'dot'), who(doc, agent.name, agent.provider), el(doc, 'span', 'agent-meta', [AGENT_STATUS[agent.status] ?? agent.status, idle, unread].filter(Boolean).join(' · ')));
+  a.append(el(doc, 'span', 'dot'), who(doc, agent.name, agent.provider), el(doc, 'span', 'agent-meta', [ownerLabel(agent.owner), AGENT_STATUS[agent.status] ?? agent.status, idle, unread].filter(Boolean).join(' · ')));
   if (agent.role || agent.workspace) a.append(el(doc, 'span', 'agent-more', [agent.role, agent.workspace].filter(Boolean).join(' · ')));
   li.append(a);
   return li;
@@ -146,12 +153,16 @@ export function renderMessage(doc, msg, { clamp = false, expanded = false, reply
     art.append(line);
     return art;
   }
+  // nota do próprio bus: leva o nome de um agente, mas não foi ele que escreveu
+  const isNotice = msg.via === 'broker';
   const head = el(doc, 'header', 'msg-head');
   const time = el(doc, 'span', 'msg-time', formatClock(msg.created_at));
   time.title = [`#${msg.id}`, new Date(msg.created_at).toLocaleString('pt-BR'), msg.kind, `via ${msg.via}`, msg.hop_count ? `hop ${msg.hop_count}` : ''].filter(Boolean).join(' · ');
-  head.append(who(doc, msg.from, msg.provider), el(doc, 'span', 'msg-to', `para ${shortName(msg.to)}`), time);
+  const author = isNotice ? noticeAuthor(doc) : who(doc, msg.from, msg.provider);
+  const to = [isNotice ? '' : ownerLabel(msg.from_owner), `para ${shortName(msg.to)}`].filter(Boolean).join(' ');
+  head.append(author, el(doc, 'span', 'msg-to', to), time);
   if (!msg.read_at) head.append(el(doc, 'span', 'msg-unread', msg.to === 'human' ? '' : 'ainda não lida'));
-  if (replyable) {
+  if (replyable && !isNotice) {
     const btn = button(doc, 'reply-btn quiet', 'Responder');
     btn.dataset.replyTo = String(msg.id);
     head.append(btn);

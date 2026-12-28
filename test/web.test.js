@@ -398,6 +398,23 @@ test('renderMessage: payload XSS vira texto literal, nenhum <img> criado', () =>
   assert.ok(!doc2.created.includes('img'));
 });
 
+test('no painel, agente de fora leva o nome da pessoa, e nota do bus não parece escrita por um agente', () => {
+  const msg = { id: 1, from: 'ana-estudio-cc-a1b2', from_owner: 'ana', to: 'human', provider: 'claude-code', via: 'mcp', kind: 'note', subject: '', files: [], hop_count: 0, created_at: 0, read_at: 1, body: 'x' };
+  const text = (over) => allText(renderMessage(fakeDocument(), { ...msg, ...over }));
+  assert.match(text({}), /ana-estudio-cc.*de ana para você.*Responder/);
+  assert.doesNotMatch(text({ from_owner: 'local' }), /de (local|ana) /);
+  assert.match(text({ from_owner: 'local', via: 'broker' }), /^aviso do agent-buspara você/);
+  assert.doesNotMatch(text({ via: 'broker' }), /ana-estudio|Responder/);
+  const listed = (is_notice) => allText(renderConversation(fakeDocument(), { thread_id: 't', title: 'x', participants: ['ana-estudio-cc-a1b2', 'human'], last_at: 0, is_notice }));
+  assert.match(listed(false), /ana-estudio-cc.*você/);
+  assert.match(listed(true), /aviso do agent-bus/);
+  assert.doesNotMatch(listed(true), /ana-estudio/);
+
+  const agent = { name: 'ana-estudio-cc-a1b2', provider: 'claude-code', status: 'online' };
+  assert.match(allText(renderAgent(fakeDocument(), { ...agent, owner: 'ana' })), /de ana · conectado/);
+  assert.doesNotMatch(allText(renderAgent(fakeDocument(), { ...agent, owner: 'local' })), /de local/);
+});
+
 test('markdown: só http(s) vira link, HTML e javascript: viram texto, e o conteúdo não se perde', () => {
   const doc = fakeDocument();
   const node = renderMarkdown(

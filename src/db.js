@@ -100,11 +100,19 @@ export const RESPONSE_BUDGET_CHARS = 4 * 1024 * 1024;
 export const CLIENT_BUDGET_CHARS = 64 * 1024;
 /** Prévia do corpo no dashboard; o corpo inteiro vem sob demanda. */
 export const PREVIEW_CHARS = 16 * 1024;
-const PREVIEW_COLUMNS = `id, thread_id, from_agent, to_agent, provider, via, kind, subject, files, reply_to, hop_count, created_at, read_at,
+/**
+ * De quem é o agente que mandou: 'local' para os desta máquina e para a pessoa no painel. Gravado no envio, porque o nome pode
+ * sair do banco antes da leitura; numa mensagem de versão anterior, sai da tabela de agentes, e é null se ele já saiu dela.
+ */
+const FROM_OWNER = `COALESCE(from_owner, CASE from_agent WHEN 'human' THEN 'local' ELSE (SELECT owner FROM agents WHERE name = from_agent) END) AS from_owner`;
+const HEAD_COLUMNS = `id, thread_id, from_agent, to_agent, provider, via, kind, subject, files, reply_to, hop_count, created_at, read_at, ${FROM_OWNER}`;
+/** O que um agente lê. */
+const READ_COLUMNS = `${HEAD_COLUMNS}, body`;
+const PREVIEW_COLUMNS = `${HEAD_COLUMNS},
   substr(body, 1, ${PREVIEW_CHARS}) AS body, length(body) AS body_length, length(body) > ${PREVIEW_CHARS} AS body_truncated`;
 // Em bytes: `length()` do SQLite para no primeiro NUL e mediria 0 (bytes >= caracteres, então é conservador).
-// thread_id conta 2× (vai no envelope e no reply_hint); 512 cobre o resto do envelope.
-const SIZE_EXPR = 'octet_length(body) + octet_length(subject) + octet_length(files) + 2 * octet_length(thread_id) + 512';
+// thread_id conta 2× (vai no envelope e no reply_hint); 544 cobre o resto do envelope.
+const SIZE_EXPR = 'octet_length(body) + octet_length(subject) + octet_length(files) + 2 * octet_length(thread_id) + 544';
 /** Página do SQLite: por menor que seja a mensagem, mudá-la regrava ao menos isto. */
 const PAGE_BYTES = 4096;
 
@@ -262,7 +270,8 @@ CREATE TABLE IF NOT EXISTS messages (
   reply_to   INTEGER REFERENCES messages(id) ON DELETE SET NULL,
   hop_count  INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
-  read_at    INTEGER
+  read_at    INTEGER,
+  from_owner TEXT
 );
 ${createIndex('idx_messages_inbox')};
 CREATE INDEX IF NOT EXISTS idx_messages_read_at    ON messages(read_at, to_agent);
@@ -339,6 +348,7 @@ export function toEnvelope(row, reader) {
     thread_id: row.thread_id,
     reply_to: row.reply_to ?? null,
     from: row.from_agent,
+    from_owner: row.from_owner ?? null,
     to: row.to_agent,
     provider: row.provider,
     via: row.via,
@@ -506,6 +516,9 @@ export class AgentBusDB {
       for (const [name, columns] of Object.entries(COVERING_INDEXES)) {
         const { sql } = this.db.prepare('SELECT sql FROM sqlite_master WHERE name = ?').get(name);
         if (!sql.includes(columns)) this.db.exec(`DROP INDEX ${name}; ${createIndex(name)}`);
+      }
+      if (!this.db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'from_owner'").get()) {
+        this.db.exec('ALTER TABLE messages ADD COLUMN from_owner TEXT');
       }
       // runs criados antes de deadline_at/heartbeat_at existirem
       const runCols = new Set(this.db.prepare('PRAGMA table_info(runs)').all().map((c) => c.name));
@@ -882,8 +895,11 @@ export class AgentBusDB {
     }
   }
 
-  /** Agentes com status calculado e não lidas, em ordem alfabética, até `budget` caracteres (`truncated` no array se faltou alguém). */
-  listAgentsRaw({ selfBrokerId, staleAfterSeconds = 600, includeStale = true, includeOffline = true, includeFinishedRuns = true, budget = RESPONSE_BUDGET_CHARS } = {}) {
+  /**
+   * Agentes com status calculado e não lidas, em ordem alfabética, até `budget` caracteres (`truncated` no array se faltou alguém).
+   * Com `only`, só os destes nomes: os outros nem ocupam o espaço.
+   */
+  listAgentsRaw({ selfBrokerId, staleAfterSeconds = 600, includeStale = true, includeOffline = true, includeFinishedRuns = true, only, budget = RESPONSE_BUDGET_CHARS } = {}) {
     const now = this.now();
     const alive = new Set(this.aliveBrokerIds(selfBrokerId, now));
     const unread = new Map(
@@ -893,6 +909,7 @@ export class AgentBusDB {
     // só as colunas leves: o perfil de cada um é lido quando chega a vez dele
     const rows = this.stmt(`SELECT name, owner, status, broker_id, last_seen_at FROM agents ${includeFinishedRuns ? '' : `WHERE ${NOT_FINISHED_RUN}`}`)
       .all()
+      .filter((r) => !only || only.has(r.name))
       .map((r) => ({ ...r, isOn: r.status !== 'offline' && alive.has(r.broker_id) }))
       .filter((r) => (includeOffline || r.isOn || unread.has(r.name)) && (includeStale || secondsSince(r.last_seen_at) <= staleAfterSeconds))
       .sort((x, y) => y.isOn - x.isOn || y.last_seen_at - x.last_seen_at || (x.name < y.name ? -1 : 1));
@@ -982,7 +999,15 @@ export class AgentBusDB {
     }
     if (!dest) throw new BusError('`to` é obrigatório quando `reply_to` não é informado.', 'missing_to');
     if (dest === '*') throw new BusError('Broadcast (`to: "*"`) não é suportado na v1; envie para um agente específico.', 'broadcast_unsupported');
+    // O agente de run só fala com quem pediu, com o humano (e consigo mesmo): uma tarefa (talvez repassada de outro agente) não o
+    // transforma em mensageiro para terceiros, nem num pedido de run a outro agente com chave. Vem antes da busca do
+    // destinatário: o erro de nome desconhecido citaria agentes que ele não vê
+    const fromRun = !human && RUN_NAME_RE.test(from) ? this.runByAgentName(from) : undefined;
+    if (fromRun && dest !== fromRun.caller && dest !== 'human' && dest !== from) {
+      throw new BusError(`'${from}' é o agente do run ${fromRun.id}; ele só manda mensagens para quem pediu o run (${fromRun.caller}) ou para o humano.`, 'run_sender_restricted');
+    }
     if (dest !== 'human' && !this.getAgent(dest)) {
+      if (fromRun) throw new BusError(`Quem pediu o run (${dest}) não está mais no bus.`, 'unknown_recipient');
       const { cited, text } = citeNames(this.knownAgentNames(this.getAgent(from)?.owner ?? 'local'));
       throw new BusError(`Destinatário '${dest}' desconhecido. Agentes conhecidos: ${text}; ou "human".`, 'unknown_recipient', { known_agents: cited });
     }
@@ -1003,30 +1028,49 @@ export class AgentBusDB {
     if (destRun?.worker_id && destRun.task_message_id) {
       throw new BusError(`'${dest}' roda em outra máquina e não lê mensagens; espere a resposta do run ${destRun.id} ou inicie outro com a tarefa completa.`, 'run_recipient_remote');
     }
-    // e ele só fala com quem pediu, com o humano (e consigo mesmo): uma tarefa (talvez repassada de outro agente) não o
-    // transforma em mensageiro para terceiros, nem num pedido de run a outro agente com chave
-    const fromRun = !human && RUN_NAME_RE.test(from) ? this.runByAgentName(from) : undefined;
-    if (fromRun && dest !== fromRun.caller && dest !== 'human' && dest !== from) {
-      throw new BusError(`'${from}' é o agente do run ${fromRun.id}; ele só manda mensagens para quem pediu o run (${fromRun.caller}) ou para o humano.`, 'run_sender_restricted');
-    }
-    if (via === 'mcp') {
-      const { n } = this.stmt(
-        "SELECT COUNT(*) AS n FROM messages WHERE from_agent = ? AND to_agent = ? AND via = 'mcp' AND created_at >= ?",
-      ).get(from, dest, now - RATE_LIMIT_WINDOW_MS);
-      if (n >= RATE_LIMIT_MAX) {
-        throw new BusError(
-          `Limite de ${RATE_LIMIT_MAX} mensagens de '${from}' para '${dest}' em 5 minutos atingido (possível loop entre agentes). Peça intervenção humana.`,
-          'rate_limited',
-        );
-      }
+    if (via === 'mcp' && this.isPairFull(from, dest, via)) {
+      throw new BusError(
+        `Limite de ${RATE_LIMIT_MAX} mensagens de '${from}' para '${dest}' em 5 minutos atingido (possível loop entre agentes). Peça intervenção humana.`,
+        'rate_limited',
+      );
     }
     const effectiveKind = kind || (parentId != null ? 'response' : 'request');
     const row = this.stmt(
-      `INSERT INTO messages (thread_id, from_agent, to_agent, provider, via, broker_id, broker_pid, kind, subject, body, files, reply_to, hop_count, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
-    ).get(thread || randomUUID(), from, dest, provider, via, brokerId, brokerPid, effectiveKind, subject, body, JSON.stringify(files), parentId, hop, now);
+      `INSERT INTO messages (thread_id, from_agent, to_agent, provider, via, broker_id, broker_pid, kind, subject, body, files, reply_to, hop_count, created_at, from_owner)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+    ).get(thread || randomUUID(), from, dest, provider, via, brokerId, brokerPid, effectiveKind, subject, body, JSON.stringify(files), parentId, hop, now, human ? 'local' : this.getAgent(from)?.owner ?? null);
     if (via === 'mcp') this.stmt('UPDATE agents SET last_seen_at = ? WHERE name = ?').run(now, from);
     return row;
+  }
+
+  /** O par já mandou, por esta via, tudo o que pode em 5 minutos? */
+  isPairFull(from, to, via) {
+    const { n } = this.stmt(
+      'SELECT COUNT(*) AS n FROM messages WHERE from_agent = ? AND to_agent = ? AND via = ? AND created_at >= ?',
+    ).get(from, to, via, this.now() - RATE_LIMIT_WINDOW_MS);
+    return n >= RATE_LIMIT_MAX;
+  }
+
+  /**
+   * Nota no painel: o nome de um agente desta máquina mudou de sessão com a anterior ainda aberta. Dentro da transação da
+   * troca. Duas sessões tomando o nome uma da outra sem parar encheriam o painel: a nota tem o limite de uma mensagem comum,
+   * e as de um nome ficam numa conversa só.
+   * @param {string[]} otherNames os outros nomes da sessão que assumiu
+   */
+  noteTakeoverTx(name, otherNames) {
+    if (this.isPairFull(name, 'human', 'broker')) return;
+    const known = otherNames.length ? ` Ela também usa: ${citeNames(otherNames).text}.` : '';
+    const last = this.stmt("SELECT thread_id FROM messages WHERE from_agent = ? AND to_agent = 'human' AND via = 'broker' AND kind = 'note' ORDER BY id DESC LIMIT 1").get(name);
+    this.sendMessageTx({
+      from: name,
+      to: 'human',
+      threadId: last?.thread_id,
+      via: 'broker',
+      provider: 'broker',
+      kind: 'note',
+      subject: 'nome assumido por outra sessão',
+      body: `agent-bus: outra sessão assumiu o nome '${name}' com a anterior ainda aberta. Agora é ela que lê as mensagens dele e escreve com este nome.${known} Se você não pediu isso, confira o que as suas sessões abertas estão fazendo.`,
+    });
   }
 
   /** Marca de até onde uma espera já olhou. */
@@ -1067,9 +1111,9 @@ export class AgentBusDB {
     return fit;
   }
 
-  rowsByIds(ids, columns = '*') {
+  rowsByIds(ids) {
     if (!ids.length) return [];
-    return this.db.prepare(`SELECT ${columns} FROM messages WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY id ASC`).all(...ids);
+    return this.db.prepare(`SELECT ${READ_COLUMNS} FROM messages WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY id ASC`).all(...ids);
   }
 
   /**
@@ -1083,7 +1127,7 @@ export class AgentBusDB {
     const truncated = fits.truncated || ids.length < fits.ids.length;
     const rows = ids.length
       ? this.db
-          .prepare(`UPDATE messages SET read_at = ? WHERE id IN (${ids.map(() => '?').join(',')}) AND read_at IS NULL RETURNING *`)
+          .prepare(`UPDATE messages SET read_at = ? WHERE id IN (${ids.map(() => '?').join(',')}) AND read_at IS NULL RETURNING ${READ_COLUMNS}`)
           .all(this.now(), ...ids)
           .sort(byIdAsc)
       : [];
@@ -1133,7 +1177,7 @@ export class AgentBusDB {
   }
 
   claimByIdTx(id) {
-    return this.stmt('UPDATE messages SET read_at = ? WHERE id = ? AND read_at IS NULL RETURNING *').get(this.now(), id);
+    return this.stmt(`UPDATE messages SET read_at = ? WHERE id = ? AND read_at IS NULL RETURNING ${READ_COLUMNS}`).get(this.now(), id);
   }
 
   /** Leitura sem marcar. Sem `since_id` e com lidas incluídas, devolve as N mais recentes. Com orçamento. */
@@ -1166,11 +1210,18 @@ export class AgentBusDB {
     return new Map(rows.map((r) => [r.id, r.read_at]));
   }
 
-  /** As `limit` mais recentes da thread, em ordem crescente, dentro do orçamento (cortam as mais antigas). */
-  getThread(threadId, limit = 50, beforeId = undefined, owner = undefined) {
+  /**
+   * As `limit` mais recentes da thread, em ordem crescente, dentro do orçamento (cortam as mais antigas). Com `owner`, só as que
+   * um agente dele mandou ou recebeu; com `among`, só as trocadas entre estes nomes.
+   */
+  getThread(threadId, limit = 50, beforeId = undefined, { owner, among } = {}) {
     const where = ['thread_id = ?'];
     const params = [threadId];
-    if (owner !== undefined) {
+    if (among !== undefined) {
+      const names = JSON.stringify(among);
+      where.push('from_agent IN (SELECT value FROM json_each(?)) AND to_agent IN (SELECT value FROM json_each(?))');
+      params.push(names, names);
+    } else if (owner !== undefined) {
       const mine = `IN (SELECT name FROM agents WHERE owner = ?${owner === 'local' ? " UNION SELECT 'human'" : ''})`;
       where.push(`(from_agent ${mine} OR to_agent ${mine})`);
       params.push(owner, owner);
@@ -1211,10 +1262,13 @@ export class AgentBusDB {
                    last_id DESC LIMIT :limit)
        SELECT t.*, (SELECT created_at FROM messages WHERE id = t.first_id) AS started_at, m.created_at AS last_at,
               m.subject AS subject, substr(m.body, 1, 160) AS last_preview, m.from_agent AS last_from, m.to_agent AS last_to,
-              -- nome da conversa: o 1º assunto escrito por alguém (os do próprio bus não dizem nada)
+              -- nome da conversa: o 1º assunto escrito por alguém (os do próprio bus não dizem nada). A que começa por uma nota
+              -- do bus fica com o texto dela: senão, quem a nota denuncia trocaria o nome só respondendo
               (SELECT subject FROM messages WHERE thread_id = t.thread_id AND subject != '' AND via != 'broker'
+                 AND NOT EXISTS (SELECT 1 FROM messages WHERE id = t.first_id AND via = 'broker' AND kind = 'note')
                  AND subject NOT LIKE 'tarefa do run %' ORDER BY id LIMIT 1) AS title,
               (SELECT substr(body, 1, 240) FROM messages WHERE thread_id = t.thread_id ORDER BY id LIMIT 1) AS first_preview,
+              (SELECT via = 'broker' AND kind = 'note' FROM messages WHERE id = t.first_id) AS is_notice,
               (SELECT group_concat(a, ',') FROM (SELECT from_agent AS a FROM messages WHERE thread_id = t.thread_id
                                                  UNION SELECT to_agent FROM messages WHERE thread_id = t.thread_id)) AS people
          FROM t JOIN messages m ON m.id = t.last_id
@@ -1233,6 +1287,7 @@ export class AgentBusDB {
         last_to: t.last_to ?? '',
         title: t.title ?? '',
         first_preview: t.first_preview ?? '',
+        is_notice: Boolean(t.is_notice),
       }));
   }
 
@@ -1269,6 +1324,14 @@ export class AgentBusDB {
   /** Algum run (ainda na tabela) pedido por `caller` usa esta thread? */
   callerHasRunInThread(threadId, caller) {
     return Boolean(this.stmt('SELECT 1 FROM runs WHERE thread_id = ? AND caller = ? LIMIT 1').get(threadId, caller));
+  }
+
+  /**
+   * Com quem um run pedido por `caller` tem contato: quem pediu, o humano e os runs de quem pediu. Vale para a conversa em que
+   * ele começa e para tudo que ele lê depois: ele trabalha sem confirmação, e o texto de um terceiro o desviaria.
+   */
+  runContacts(caller) {
+    return [caller, 'human', ...this.stmt('SELECT agent_name FROM runs WHERE caller = ?').all(caller).map((r) => r.agent_name)];
   }
 
   /** Participa da thread (mandou ou recebeu alguma mensagem nela)? */

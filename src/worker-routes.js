@@ -17,7 +17,7 @@ const INSTANCE_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const LEASE_RE = /^Bearer\s+([A-Za-z0-9_-]{32,128})\s*$/i;
 const HASH_RE = /^[0-9a-f]{64}$/;
 const RUN_PATH_RE = /^\/api\/run\/([1-9]\d{0,14})(?:\/(started|beat|finish|log))?$/;
-const HTTP_STATUS = { invalid_argument: 400, invalid_catalog: 400, protocol_mismatch: 400, worker_conflict: 409, busy: 503, invalid_peers: 503 };
+const HTTP_STATUS = { invalid_argument: 400, invalid_catalog: 400, protocol_mismatch: 400, worker_conflict: 409, busy: 503, invalid_peers: 503, revoked: 401 };
 
 export const isRunPath = (pathname) => pathname.startsWith('/api/run/');
 export const isWorkerPath = (pathname) => pathname.startsWith('/api/worker/');
@@ -48,8 +48,23 @@ function checkFinish(body) {
  */
 export function createWorkerRoutes({ db, peersLoader, send, gate, claimWaitMs = CLAIM_WAIT_MS, pollMs = 400 }) {
   const allowedIn = (cfg) => (workerId) => Boolean(cfg.peers.get(workerId)?.allowWorker);
+  const allowedNow = () => allowedIn(peersLoader());
   /** Transação que pede a vez de novo se precisar esperar a trava do banco. */
   const txOf = (workerId, fn, signal) => db.withTransactionAsync(fn, { signal, turn: () => gate.turns.take(workerId, { signal }) });
+  /** A chave pode sair do peers.json, ou mudar, enquanto o corpo chega ou o claim espera: quem tem a antiga não toma o lugar do worker. */
+  const assertKey = (peer) => {
+    const current = peersLoader().peers.get(peer.id);
+    if (!current?.allowWorker || current.hash !== peer.hash) throw new BusError('Chave do worker revogada.', 'revoked');
+  };
+  const keyTx = (peer, fn, signal) =>
+    txOf(
+      peer.id,
+      () => {
+        assertKey(peer);
+        return fn();
+      },
+      signal,
+    );
 
   /** Corpo JSON de um pedido, já na vez da chave. */
   async function readBody(workerId, req, res, maxBytes) {
@@ -86,7 +101,7 @@ export function createWorkerRoutes({ db, peersLoader, send, gate, claimWaitMs = 
     const version = typeof body.version === 'string' ? body.version.slice(0, 40) : '';
     const instanceId = checkInstance(body.instance_id);
     const catalog = normalizeCatalog(body.catalog);
-    await txOf(peer.id, () => helloTx(db, { workerId: peer.id, instanceId, version, catalog, takeover: body.takeover === true }));
+    await keyTx(peer, () => helloTx(db, { workerId: peer.id, instanceId, version, catalog, takeover: body.takeover === true }));
     return [200, { worker: peer.id, protocol: WORKER_PROTOCOL }];
   }
 
@@ -102,7 +117,7 @@ export function createWorkerRoutes({ db, peersLoader, send, gate, claimWaitMs = 
     const { who, leaseHash } = await claimArgs(req, res, peer);
     const ac = new AbortController();
     res.on('close', () => ac.abort());
-    const tx = (fn) => txOf(peer.id, fn, ac.signal);
+    const tx = (fn) => keyTx(peer, fn, ac.signal);
     const tryClaim = () => tx(() => claimTx(db, { ...who, leaseHash }));
 
     const start = performance.now();
@@ -110,8 +125,7 @@ export function createWorkerRoutes({ db, peersLoader, send, gate, claimWaitMs = 
     let runId = await tryClaim();
     while (runId === null && performance.now() - start < claimWaitMs) {
       await sleep(pollMs, undefined, { signal: ac.signal });
-      const current = peersLoader().peers.get(peer.id); // a chave pode ter sido revogada durante a espera
-      if (!current?.allowWorker || current.hash !== peer.hash) return [401, { error: 'Chave do worker revogada.' }];
+      assertKey(peer);
       if (hasPendingRun(db, peer.id)) runId = await tryClaim();
       else if (performance.now() - touched > TOUCH_MS) {
         await tx(() => touchWorkerTx(db, who));
@@ -129,12 +143,12 @@ export function createWorkerRoutes({ db, peersLoader, send, gate, claimWaitMs = 
   }
 
   /** Bloco do log, só para o dashboard. Offset errado: 409 com o tamanho daqui, e o runner continua dele. */
-  async function appendLog(req, res, url, run, peersCfg) {
+  async function appendLog(req, res, url, run) {
     const raw = url.searchParams.get('offset') ?? '';
     const offset = /^\d{1,9}$/.test(raw) ? Number(raw) : NaN;
     if (Number.isNaN(offset)) throw invalid('offset deve ser um inteiro.');
     await gate.turn(run.worker_id, res); // vale também pela leitura do bloco
-    const isOpen = () => RUN_ACTIVE.includes(db.getRun(run.id)?.status) && allowedIn(peersCfg)(run.worker_id) && db.path !== ':memory:';
+    const isOpen = () => RUN_ACTIVE.includes(db.getRun(run.id)?.status) && allowedNow()(run.worker_id) && db.path !== ':memory:';
     const chunk = isOpen() ? await gate.readBody(run.worker_id, req, res, { maxBytes: LOG_CHUNK_BYTES, maxItems: 0, freeBytes: LOG_CHUNK_BYTES }) : null;
     if (!chunk || !isOpen()) return [409, { error: 'O run não aceita mais log.' }];
     if (offset + chunk.length > LOG_FILE_MAX_BYTES) return [413, { error: 'O log passou do limite.' }];
@@ -144,7 +158,7 @@ export function createWorkerRoutes({ db, peersLoader, send, gate, claimWaitMs = 
     return [ok ? 200 : 409, { size }];
   }
 
-  async function handleRun(req, res, url, peersCfg) {
+  async function handleRun(req, res, url) {
     const [, rawId, action] = RUN_PATH_RE.exec(url.pathname) ?? [];
     const lease = LEASE_RE.exec(req.headers.authorization ?? '')?.[1];
     const run = rawId && lease ? runByLease(db, Number(rawId), lease) : null;
@@ -153,13 +167,13 @@ export function createWorkerRoutes({ db, peersLoader, send, gate, claimWaitMs = 
     gate.open(workerId, res);
     const method = action ? 'POST' : 'GET';
     if (req.method !== method) return send(res, 405, { error: 'Method Not Allowed' }, { Allow: method });
-    if (action === 'log') return reply(workerId, res, () => appendLog(req, res, url, run, peersCfg));
+    if (action === 'log') return reply(workerId, res, () => appendLog(req, res, url, run));
 
     return reply(workerId, res, async () => {
       const finish = action === 'finish' ? checkFinish(await readBody(workerId, req, res, MAX_FINISH_BODY)) : null;
       if (!finish) await gate.turn(workerId, res);
-      const isAllowed = allowedIn(peersCfg);
       return txOf(workerId, () => {
+        const isAllowed = allowedNow(); // o corpo pode ter demorado a chegar
         if (!isAllowed(workerId)) closeRevokedTx(db, isAllowed);
         if (finish) return [200, finishTx(db, run.id, finish)];
         if (action === 'started') return [200, startedTx(db, run.id)];

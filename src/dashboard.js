@@ -312,12 +312,12 @@ function recipients() {
 function renderRecipients(changed) {
   const sel = $('to');
   const list = recipients();
-  const sig = JSON.stringify(list.map((a) => [a.name, a.status]));
+  const sig = JSON.stringify(list.map((a) => [a.name, a.owner, a.status]));
   if (!changed) wanted ??= painted; // a mesma conversa outra vez: vale quem já estava no campo
   // lista nova espera você soltar o campo; destinatário novo, não
   if (changed || wanted !== painted || (sel.dataset.sig !== sig && document.activeElement !== sel)) {
     sel.replaceChildren(...list.map((a) => {
-      const o = el(document, 'option', '', `${a.name}${a.status === 'offline' ? ' (desconectado)' : ''}`);
+      const o = el(document, 'option', '', [a.name, a.owner !== 'local' && `de ${a.owner}`, a.status === 'offline' && '(desconectado)'].filter(Boolean).join(' '));
       o.value = a.name;
       return o;
     }));
