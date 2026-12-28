@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { BusError, newBroker } from './db.js';
 import { MAX_HEADERS, cutUnreadBody, hasBody, hasTooManyHeaders, oneAtATime } from './http-pace.js';
 import { MAX_RPC_ITEMS, parseJson } from './json-limit.js';
-import { ERR, McpServer, hasId, isId, isProgressToken } from './mcp-core.js';
+import { ERR, McpServer, SUPPORTED_PROTOCOL_VERSIONS, hasId, isId, isProgressToken } from './mcp-core.js';
 import { EXIT, FORMATS, checkTarget, runCheck, runWatch } from './notify.js';
 import { PeerGate } from './peer-gate.js';
 import { authenticateBearerHeader, createPeersLoader } from './peers.js';
@@ -30,6 +30,15 @@ const SAFE_HOST_RE = /^[A-Za-z0-9._:\-[\]]{1,253}$/;
 const LOOPBACK_RE = /^(localhost|127(\.\d{1,3}){3}|\[?::1\]?)(:\d+)?$/i;
 
 const hasValidId = (msg) => Boolean(msg && typeof msg === 'object' && hasId(msg));
+
+/**
+ * Pedido de uma sessão numa versão do protocolo que não falamos. Sem sessão, não confere: o initialize negocia a versão no
+ * corpo, e um cliente mais novo que sonda antes espera a recusa de sempre para voltar a ele.
+ */
+function hasUnknownVersion({ headers }) {
+  const version = headers['mcp-protocol-version'];
+  return Boolean(headers['mcp-session-id']) && version !== undefined && !SUPPORTED_PROTOCOL_VERSIONS.includes(version);
+}
 
 /** JSON do corpo, ou undefined se não der para ler. */
 function tryParse(raw) {
@@ -655,6 +664,9 @@ export async function createMcpHttpServer({
       return send(res, 400, { error: 'URL inválida' });
     }
 
+    // a spec do Streamable HTTP manda conferir: quem manda Origin é navegador, e nenhum cliente do bus é página da web
+    if (req.headers.origin !== undefined) return send(res, 403, { error: 'Pedido com Origin recusado: este servidor não atende páginas da web.' });
+
     let peersCfg;
     try {
       peersCfg = loadPeersForRequest();
@@ -681,6 +693,7 @@ export async function createMcpHttpServer({
     if (peer.allowWorker) return workerRoutes.handleWorker(req, res, url, peer);
 
     if (url.pathname === '/mcp') {
+      if (hasUnknownVersion(req)) return send(res, 400, { error: `MCP-Protocol-Version não suportada (use ${SUPPORTED_PROTOCOL_VERSIONS.join(', ')}).` });
       if (req.method === 'POST') return handleMcpPost(req, res, peer);
       if (req.method === 'GET') return handleMcpGet(req, res, peer);
       if (req.method === 'DELETE') return handleMcpDelete(req, res, peer);

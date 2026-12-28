@@ -1,6 +1,5 @@
 // Workers e runs remotos no banco do hub. As funções *Tx rodam dentro de uma transação de quem chama.
 // O lease é o segredo de um run só: quem o tem fala por aquele run, e o banco guarda apenas o hash.
-import { timingSafeEqual } from 'node:crypto';
 import { BusError, RUN_ACTIVE, hashRunToken } from './db.js';
 import { catalogToLaunchers } from './worker-catalog.js';
 
@@ -55,13 +54,13 @@ export function claimTx(db, { workerId, instanceId, leaseHash }) {
   return next.id;
 }
 
-/** Run deste lease, ou null (run inexistente, local, não reclamado e lease errado são a mesma resposta). */
+/**
+ * Run deste lease, ou null (run inexistente, local, não reclamado e lease errado são a mesma resposta). A busca é pelo hash
+ * do lease, nunca pelo número: senão, o tempo da recusa diria quais runs existem.
+ */
 export function runByLease(db, id, lease) {
-  const run = db.getRun(id);
-  if (!run?.lease_hash) return null;
-  const given = Buffer.from(hashRunToken(lease), 'utf8');
-  const saved = Buffer.from(run.lease_hash, 'utf8');
-  return given.length === saved.length && timingSafeEqual(given, saved) ? run : null;
+  const run = db.stmt('SELECT * FROM runs WHERE lease_hash = ?').get(hashRunToken(lease));
+  return run?.id === id ? run : null;
 }
 
 /** Quem pediu, como era no pedido: o worker confere as próprias regras com isto. */

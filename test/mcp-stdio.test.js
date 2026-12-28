@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { AgentBusDB, hashRunToken } from '../src/db.js';
 import { hashCallerKey, launchersPath } from '../src/launchers.js';
 import { BusSession } from '../src/tools.js';
-import { CLI, NO_SPAWN, StdioClient, delay, tempDir } from './helpers.js';
+import { CLI, NO_SPAWN, StdioClient, delay, tempDir, until } from './helpers.js';
 
 function setup(t, env) {
   const { dir, cleanup } = tempDir();
@@ -213,14 +213,13 @@ test('nada de progresso depois do cancelamento; progressToken null é ignorado',
   const c = await spawnClient();
   const wName = (await c.call('register_agent', { name: 'w' })).data.effective_name;
   c.request('tools/call', { name: 'read_inbox', arguments: { agent_name: wName, wait_seconds: 5 }, _meta: { progressToken: 'p' } }, { id: 'c1', timeoutMs: 20_000 }).catch(() => {});
-  await delay(350);
+  await until(() => c.notifications.some((n) => n.method === 'notifications/progress'));
   c.notify('notifications/cancelled', { requestId: 'c1' });
   await delay(50);
   const before = c.notifications.filter((n) => n.method === 'notifications/progress').length;
   await delay(400);
   const after = c.notifications.filter((n) => n.method === 'notifications/progress').length;
   c.forget('c1');
-  assert.ok(before >= 1, `houve progresso antes do cancel (${before})`);
   assert.equal(after, before, 'nenhum progresso depois do cancel');
 
   const r = await c.call('read_inbox', { agent_name: wName, wait_seconds: 1 }, { meta: { progressToken: null } });
@@ -304,10 +303,12 @@ test('última linha sem \\n antes do EOF não perde mensagem; EPIPE encerra limp
   const c = await spawnClient();
   const pipeName = (await c.call('register_agent', { name: 'pipe' })).data.effective_name;
   c.proc.stdout.destroy(); // o cliente para de ler o stdout
-  c.sendRaw(JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping' }));
-  c.sendRaw(JSON.stringify({ jsonrpc: '2.0', id: 100, method: 'ping' }));
-  const ex = await Promise.race([c.exited, delay(5000).then(() => ({ code: 'não saiu' }))]);
-  assert.equal(ex.code, 0, c.stderr);
+  c.proc.stdin.on('error', () => {});
+  for (let i = 0; i < 300 && c.proc.exitCode === null; i++) {
+    c.sendRaw(JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping' })); // a primeira resposta pode sair antes de o stdout fechar
+    await delay(50);
+  }
+  assert.equal(c.proc.exitCode, 0, c.stderr);
   const st = (await b.call('list_agents', { include_offline: true })).data.agents.find((x) => x.name === pipeName);
   assert.equal(st.status, 'offline');
 });

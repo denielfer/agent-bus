@@ -315,6 +315,8 @@ export function normalizeRemoteBaseUrl(rawUrl) {
     throw new Error(`--url inválida: ${rawUrl}`);
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error(`--url deve ser http:// ou https:// (recebido ${u.protocol})`);
+  // localhost pode levar antes ao ::1, onde o --http não escuta: outra conta da máquina poderia atender ali e receber a chave
+  if (u.protocol === 'http:' && /^localhost\.?$/.test(u.hostname)) u.hostname = '127.0.0.1';
   u.pathname = u.pathname.replace(/\/+$/, '').replace(/\/mcp$/, '');
   u.search = '';
   u.hash = '';

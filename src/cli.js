@@ -153,7 +153,7 @@ function parseArgs(argv) {
     } else if (a === '--host') {
       const v = next().trim();
       if (!v || /[\s\0]/.test(v)) throw new Error('--host inválido');
-      out.host = v;
+      out.host = /^localhost\.?$/i.test(v) ? '127.0.0.1' : v; // o mesmo endereço que a --url dá a ele
     }
     else if (a === '--help' || a === '-h') out.mode = 'help';
     else throw new Error(`argumento desconhecido: ${a}`);

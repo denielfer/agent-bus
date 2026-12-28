@@ -3,11 +3,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { LIMITS } from '../src/db.js';
 import { hubBaseUrl } from '../src/hub-client.js';
 import { LogUploader } from '../src/log-uploader.js';
+import { hashPeerKey, newPeerKey, peersPath } from '../src/peers.js';
 import { ResultCollector } from '../src/run-result.js';
 import { HUB_LOST_MS, RemoteRunStore } from '../src/run-store-remote.js';
 import { validateWorkerConfig } from '../src/worker-config.js';
@@ -165,6 +167,27 @@ test('--check-worker confere configuração e chave sem tomar o lugar do worker'
   assert.equal(db.db.prepare('SELECT COUNT(*) AS n FROM workers').get().n, 0);
 });
 
+test('com localhost, o servidor escuta em 127.0.0.1, e o worker continua na pasta de sempre', async (t) => {
+  const { dir, cleanup } = tempDir();
+  t.after(cleanup);
+  const db = path.join(dir, 'bus.db');
+  fs.writeFileSync(peersPath(db), JSON.stringify({ peers: { ana: hashPeerKey(newPeerKey()) } }));
+  const says = async (pattern, ...args) => {
+    const child = spawn(process.execPath, [CLI, ...args], { env: { ...process.env, HOME: dir, USERPROFILE: dir, AGENT_BUS_WORKER_TOKEN: 'x' } });
+    const closed = once(child, 'close');
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (d) => (output += d));
+    for (let i = 0; i < 200 && !pattern.test(output) && child.exitCode === null; i++) await delay(50);
+    child.kill();
+    await closed;
+    assert.match(output, pattern);
+  };
+  await Promise.all([
+    says(/http:\/\/127\.0\.0\.1:\d+\/mcp/, '--http', '--host', 'LOCALHOST', '--port', '0', '--db', db),
+    says(/worker[\\/]localhost-1[\\/]worker\.json/, '--check-worker', '--url', 'http://localhost:1'),
+  ]);
+});
+
 test('worker.json: recusa o que abriria brecha, e o catálogo não leva comando, pasta, ambiente nem prompt', () => {
   const base = { provider: 'claude-code', command: process.execPath, args: ['--strict-mcp-config', '--model', 'haiku'], cwd: process.cwd(), env: { SEGREDO: 'abc' }, prompt: 'PROMPT-LOCAL', allowed_callers: ['@claude-code'], allowed_owners: ['local'] };
   const of = (over = {}) => validateWorkerConfig({ launchers: { claude: { ...base, ...over } } });
@@ -285,4 +308,6 @@ test('http sem criptografia só na própria máquina, ou com autorização expl�
   assert.throws(() => hubBaseUrl('http://192.0.2.10:8766'), /--allow-insecure-http/);
   assert.equal(hubBaseUrl('http://192.0.2.10:8766', { allowInsecureHttp: true }), 'http://192.0.2.10:8766');
   assert.equal(hubBaseUrl('https://hub.example'), 'https://hub.example');
+  for (const host of ['localhost', 'LOCALHOST', 'localhost.']) assert.equal(hubBaseUrl(`http://${host}:8766`), 'http://127.0.0.1:8766', 'em ::1, outra conta poderia atender');
+  assert.equal(hubBaseUrl('https://localhost:8766'), 'https://localhost:8766', 'o certificado é para este nome');
 });
