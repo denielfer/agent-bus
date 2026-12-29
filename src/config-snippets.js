@@ -309,6 +309,7 @@ ${json({
    Valide com: ${q(nodePath)} ${q(cliPath)} --check-peers
 3) Suba o servidor MCP Streamable HTTP:
    - Outros PCs na mesma VPN: ${q(nodePath)} ${q(cliPath)} --http --host <ip-da-sua-vpn> --port 8766
+     Antes, veja "Quando a chave sai fora da VPN" em docs/avancado.md: vale para cada PC que se conecta.
    - Claude Code Cloud / VPS (atrás de Tailscale Funnel, Cloudflare Tunnel ou Caddy em HTTPS 443):
      ${q(nodePath)} ${q(cliPath)} --http --host 127.0.0.1 --port 8766
 

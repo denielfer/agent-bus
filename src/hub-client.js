@@ -16,7 +16,7 @@ export function hubBaseUrl(rawUrl, { allowInsecureHttp = false } = {}) {
   const { protocol, hostname, username } = new URL(base);
   if (username) throw new Error('--url não leva usuário nem senha.');
   if (protocol === 'http:' && !LOOPBACK.has(hostname) && !allowInsecureHttp) {
-    throw new Error(`${base} usa http sem criptografia. Use https ou uma VPN; para aceitar mesmo assim numa rede sua, passe --allow-insecure-http.`);
+    throw new Error(`${base} usa http sem criptografia. Use https; para aceitar mesmo assim, numa VPN ou rede sua, passe --allow-insecure-http e veja "Quando a chave sai fora da VPN" em docs/avancado.md.`);
   }
   return base;
 }
