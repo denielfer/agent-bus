@@ -154,7 +154,7 @@ Se outra conta do computador consegue ler as conversas ou alterar essa pasta, ou
 2. Tire o agent-bus de cada cliente. No Claude Code: `claude mcp remove --scope user agent-bus`.
 3. Se ligou os avisos, tire os hooks de `~/.claude/settings.json` e `~/.gemini/config/hooks.json`.
 4. Apague `~/.agent-bus`, a pasta do projeto e as pastas que criou para os agentes iniciados.
-5. Se criou a regra de firewall da VPN, apague-a no PowerShell, como administrador: `Remove-NetFirewallRule -Name 'so-pela-vpn'`.
+5. Se criou a regra de firewall da VPN, apague-a. No Windows, no PowerShell, como administrador: `Remove-NetFirewallRule -Name 'so-pela-vpn'`. No Linux, repita o comando que a criou, com `-D` no lugar de `-I` (`sudo iptables -S OUTPUT` mostra a regra), e, se a gravou, tire-a também de lá.
 
 ## Limites
 
