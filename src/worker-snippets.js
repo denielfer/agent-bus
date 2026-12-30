@@ -49,7 +49,8 @@ ${JSON.stringify(exampleWorkerConfig(), null, 2)}
    ${token}
    ${run} --check-worker --url https://<servidor>
    ${run} --worker --url https://<servidor>
-   Com http:// numa VPN, acrescente --allow-insecure-http nos dois.
+   Com http:// numa VPN, acrescente --allow-insecure-http nos dois. A chave ainda pode sair pela internet: veja
+   "Quando a chave sai fora da VPN" em docs/avancado.md.
 Para pedir um agente: start_agent({ from, launcher: "claude", worker: "oficina", task }).
 `;
 }

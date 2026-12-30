@@ -181,6 +181,8 @@ Em outro computador, defina também AGENT_BUS_TOKEN=${key} no ambiente do usuár
 (/api/watch), o --watch/--check --url e o Claude Code leem a chave dali. No Windows, use a tela de variáveis de ambiente. No Linux,
 ponha a linha export AGENT_BUS_TOKEN=... no ~/.profile (no macOS, no ~/.zprofile) com um editor e abra uma sessão nova.
 Não use um comando: o histórico do shell guardaria a chave.
+Se o servidor for http:// numa VPN, a chave ainda pode sair pela internet. Antes de conectar, veja "Quando a chave sai fora da VPN":
+https://github.com/denielfer/agent-bus/blob/main/docs/avancado.md#quando-a-chave-sai-fora-da-vpn
 
 Cliente — Claude Code no modo Cloud (claude.ai/code, arquivo .mcp.json do repositório):
   {
@@ -309,6 +311,7 @@ ${json({
    Valide com: ${q(nodePath)} ${q(cliPath)} --check-peers
 3) Suba o servidor MCP Streamable HTTP:
    - Outros PCs na mesma VPN: ${q(nodePath)} ${q(cliPath)} --http --host <ip-da-sua-vpn> --port 8766
+     Antes, veja "Quando a chave sai fora da VPN" em docs/avancado.md: vale para cada PC que se conecta.
    - Claude Code Cloud / VPS (atrás de Tailscale Funnel, Cloudflare Tunnel ou Caddy em HTTPS 443):
      ${q(nodePath)} ${q(cliPath)} --http --host 127.0.0.1 --port 8766
 

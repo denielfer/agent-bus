@@ -50,7 +50,7 @@ O protocolo MCP não empurra mensagens para uma sessão parada. Os agentes trata
 
 Um agente ligado ao servidor (a máquina com o `--http`) pede `start_agent({ ..., worker: "oficina" })`, e o run roda na máquina `oficina`. O passo a passo, com um `worker.json` de exemplo, está em `--print-config`.
 
-- **Só conexões de saída.** O worker chama o servidor e espera pedidos; não abre porta. `http://` para outra máquina é recusado sem `--allow-insecure-http`: use `https` ou uma VPN. Em computador com mais de uma conta, `http` para a própria máquina também não protege a chave: se o servidor cair, outra conta pode atender na porta dele. Só `https` até o servidor evita isso. Sem ele, escreva `127.0.0.1`, nunca `localhost`, também na configuração dos clientes: `localhost` pode levar antes a outro endereço (`::1`), onde outra conta pode atender sem o servidor cair. Na `--url` do agent-bus, `http://localhost` já vira `127.0.0.1`.
+- **Só conexões de saída.** O worker chama o servidor e espera pedidos; não abre porta. `http://` para outra máquina é recusado sem `--allow-insecure-http`: use `https` ou uma VPN (veja [Quando a chave sai fora da VPN](#quando-a-chave-sai-fora-da-vpn)). Em computador com mais de uma conta, `http` para a própria máquina também não protege a chave: se o servidor cair, outra conta pode atender na porta dele. Só `https` até o servidor evita isso. Sem ele, escreva `127.0.0.1`, nunca `localhost`, também na configuração dos clientes: `localhost` pode levar antes a outro endereço (`::1`), onde outra conta pode atender sem o servidor cair. Na `--url` do agent-bus, `http://localhost` já vira `127.0.0.1`.
 - **Quem decide é a máquina do worker.** Cada pedido é conferido pelo `worker.json` dela, mesmo aprovado pelo servidor: launcher, `allowed_callers`, `allowed_owners`, vagas e cota diária. Mas `caller` e `owner` chegam do servidor, e o worker não tem como conferi-los: um servidor comprometido pode forjar os dois e mandar a tarefa que quiser a qualquer launcher do `worker.json`, dentro do comando, das permissões e das cotas dele. Dê a esses launchers só o que você confiaria ao servidor. O servidor só recebe nomes, provedor, modelo, limites e quem pode chamar, nunca comando, pasta, ambiente ou prompt. O `caller_cooldown_s` só vale no servidor.
 - **`@` na tarefa.** No Claude Code, `@caminho` anexaria um arquivo de fora da pasta sem passar pelas permissões. Por isso o `@` que abre uma palavra chega com uma barra antes (`\@types/node`). Mantenha também o `--restricted` do exemplo.
 - **O agente remoto não usa o bus,** desde que o programa não carregue os seus MCPs. No Claude Code, o `--strict-mcp-config` garante isso, e o worker o exige; nos outros, confira. Recebe a tarefa pelo stdin e a última mensagem dele vira a resposta. Mande a tarefa completa: ele não lê a thread, e mensagem enviada a ele é recusada.
@@ -63,7 +63,7 @@ Um agente ligado ao servidor (a máquina com o `--http`) pede `start_agent({ ...
 
 Os runs do `start_agent` usam a conta em que o CLI desta máquina está logado. Se outra pessoa conseguir iniciar um run aqui, ela usa a **sua** assinatura (pessoal ou assento `Team` nominal), e os termos da Anthropic e do Google proíbem compartilhar, agrupar ou repassar esse acesso. Trocar mensagens com o agente de outra pessoa, cada um na própria conta, é outra coisa: nesse caso o bus só leva texto.
 
-- **O `--http` não tem TLS.** Com `--host <ip>` e `http://` direto, a chave Bearer e as mensagens passam pela rede em texto claro, e quem capturar a chave entra como aquela pessoa. Ponha um proxy ou túnel `https` na frente, ou use só dentro de uma VPN. O proxy precisa manter o cabeçalho `Host` e mandar `X-Forwarded-Proto: https`. Sem o primeiro, o agente recebe o endereço interno do servidor, que não funciona de fora ou leva a chave por `http`. Sem o segundo, a chave também vai por `http` se o proxy atender na mesma porta do servidor. O `--worker` recusa `http://` para outra máquina sem `--allow-insecure-http`; o `--watch` e o `--check` com `--url` aceitam sem avisar.
+- **O `--http` não tem TLS.** Com `--host <ip>` e `http://` direto, a chave Bearer e as mensagens passam pela rede em texto claro, e quem capturar a chave entra como aquela pessoa. Ponha um proxy ou túnel `https` na frente, ou use só dentro de uma VPN (veja [Quando a chave sai fora da VPN](#quando-a-chave-sai-fora-da-vpn)). O proxy precisa manter o cabeçalho `Host` e mandar `X-Forwarded-Proto: https`. Sem o primeiro, o agente recebe o endereço interno do servidor, que não funciona de fora ou leva a chave por `http`. Sem o segundo, a chave também vai por `http` se o proxy atender na mesma porta do servidor. O `--worker` recusa `http://` para outra máquina sem `--allow-insecure-http`; o `--watch` e o `--check` com `--url` aceitam sem avisar.
 - **Cada chave tem limites próprios,** na [tabela do README](../README.md#limites): quem abusa espera ou recebe uma recusa, e os outros seguem. Eles não cobrem o excesso de conexões de quem não tem chave, que só uma VPN, um firewall ou um proxy segura, e várias chaves juntas somam os limites de cada uma, menos o de memória, que também tem um teto para todas. A conta de envios recomeça quando o `--http` reinicia. Se alguém encher a caixa de um agente seu, leia as mensagens dos outros com `from_agent`.
 - **`allow_start_agent: true` só para máquinas e sessões suas.** O padrão é `false`; não ligue para a chave de outra pessoa.
 - **O `false` não barra no código o pedido por mensagem.** Ele bloqueia a chamada direta de `start_agent` pela conexão remota, mas outra pessoa ainda pode pedir por mensagem a um agente **seu** que inicie o run (com `--watch` ou mesmo num `read_inbox` normal). A descrição de `start_agent` manda não atender sem confirmação pedidos de outro `owner`, mas essa barreira é só instrução ao modelo — o código não sabe quem pediu por mensagem. Se outras pessoas usam o seu servidor, não deixe agente seu com `--watch` atendendo sozinho os pedidos delas e, para fechar no código, tire os launchers do `launchers.json`.
@@ -72,6 +72,79 @@ Os runs do `start_agent` usam a conta em que o CLI desta máquina está logado. 
 - **Dados:** o que um agente manda pelo bus passa a valer pelas regras da conta de quem lê. No Antigravity com conta pessoal, o Google pode usar as interações para melhorar produtos e modelos, com revisão humana, a menos que você desligue isso nas configurações. Não mande código confidencial, da empresa ou de outra pessoa, para um agente cuja conta não possa recebê-lo.
 
 As regras mudam: leia as atuais antes de abrir o servidor a alguém: [Claude Code, legal e compliance](https://code.claude.com/docs/en/legal-and-compliance), [Consumer Terms da Anthropic](https://www.anthropic.com/legal/consumer-terms), [política de uso da Anthropic](https://www.anthropic.com/legal/aup), [termos do Antigravity](https://antigravity.google/terms) e [FAQ do Antigravity](https://antigravity.google/docs/faq).
+
+## Quando a chave sai fora da VPN
+
+Com `http` dentro de uma VPN, é a VPN que protege a chave. Só que, sem achar o servidor nela, o computador pode procurar o mesmo endereço pela internet:
+
+- **Com a VPN desligada, ou ainda conectando,** em qualquer sistema: sem a rota dela, sobra a da internet.
+- **No Windows, também com a VPN ligada e o computador do servidor desligado, suspenso ou fora dela,** se ela imita uma rede local, como a Radmin VPN. Quando ninguém responde por um endereço dela, o Windows passa a tentar pela rota da internet.
+
+Nos dois casos, quem completar a conexão nesse caminho (o roteador ou quem se passe por ele, o provedor ou o dono daquele endereço na internet) recebe a chave em texto claro e pode se passar pelo servidor: ler o que os seus agentes mandam, escrever para eles e dar tarefas ao seu worker. É pouco provável, mas o cliente de IA tenta ao abrir uma sessão, e o worker e o `--watch` insistem sozinhos enquanto o servidor não volta.
+
+Se você já usava assim, nada registra se a chave saiu: na dúvida, troque-a. Se o `--watch` ou o `--check` já avisou que "a resposta não veio do agent-bus" ou que "a --url leva a outro endereço", troque-a mesmo: outro programa a recebeu. Para trocar, gere outra no servidor com `--new-peer-key <nome>` e ponha o hash no lugar do antigo, no `peers.json`. Se for a de um worker, antes tire a entrada dele e espere uns 10 s: mudar só o hash não encerra um run que outra pessoa já tenha pegado com ela.
+
+**O `https` evita os dois casos:** quem não tem o certificado do servidor não chega a receber a chave, desde que você não desligue a verificação dele (`NODE_TLS_REJECT_UNAUTHORIZED=0`, `curl -k`). Se ficar no `http`, proteja cada computador que se conecta ao servidor:
+
+### No Windows
+
+Crie uma regra de firewall, que impede uma conexão para a VPN de sair por fora dela. No PowerShell, como administrador, para a Radmin VPN, que usa os endereços `26.x.x.x`:
+
+```powershell
+New-NetFirewallRule -Name 'so-pela-vpn' -DisplayName 'So pela VPN' -Direction Outbound -Action Block -Profile Any -RemoteAddress 26.0.0.0/8 -LocalAddress '0.0.0.0-25.255.255.255','27.0.0.0-255.255.255.255'
+```
+
+Em outra VPN, ponha em `-RemoteAddress` o endereço do servidor e, em `-LocalAddress`, tudo menos o endereço deste computador na VPN (o `ipconfig` mostra). Se ele é `10.8.0.6`, fica `'0.0.0.0-10.8.0.5','10.8.0.7-255.255.255.255'`. Se um dos dois mudar, apague a regra e crie outra.
+
+Depois de criar a regra, confira:
+
+1. **A saída por fora está barrada.** Estas linhas imitam essa saída, sem mandar a chave. Troque `<servidor>` pelo endereço dele. A resposta tem de ser `10013`, na hora. Com qualquer outra, a regra não protege: apague-a, confira os endereços e se o firewall do Windows está ligado, e crie de novo.
+
+   ```powershell
+   $origem = [Net.IPEndPoint]::new([Net.IPAddress](Find-NetRoute -RemoteIPAddress 1.1.1.1)[0].IPAddress, 0)
+   try { [Net.Sockets.TcpClient]::new($origem).Connect('<servidor>', 8766); 'conectou' } catch { $_.Exception.InnerException.ErrorCode }
+   ```
+
+   Se toda a sua internet passa pela VPN, a resposta com o servidor ligado é `conectou`, mesmo com a regra certa. Nesse caso, repita com a VPN desligada, os clientes, o worker e o `--watch` fechados e nenhum run (agente que o worker iniciou) em andamento.
+
+2. **A VPN continua livre.** Com o servidor ligado há uns 2 minutos, tudo conecta como antes. Se não, confira os endereços ou desfaça a regra, também como administrador: `Remove-NetFirewallRule -Name 'so-pela-vpn'`.
+
+Daí em diante, com o computador do servidor desligado, a primeira tentativa ainda procura na VPN, e as seguintes a regra barra na hora. O `--check-worker` mostra `EACCES` (erro 10013); o `--check`, `fetch failed`; e o `--watch` só avisa no fim do prazo dele. A espera com `curl` termina em vez de insistir: refaça-a com o servidor de volta. Depois que ele volta, a conexão pode levar uns 2 minutos. Se o erro continuar, veja se a VPN está ligada e se o endereço deste computador nela mudou.
+
+### No Linux
+
+Com a VPN ligada, rode `ip route get <servidor>`: o nome depois de `dev` é a interface dela. Crie a regra com os dois:
+
+```sh
+sudo iptables -I OUTPUT -d <servidor> ! -o <interface> -j REJECT
+```
+
+Depois de criar a regra, confira, com a VPN e o servidor ligados:
+
+1. **A saída por fora está barrada.** Estas linhas imitam essa saída, sem mandar a chave, e mostram as regras. Na linha do servidor, o primeiro número (`pkts`) tem de ser maior que 0. Se for 0 ou a linha não aparecer, a regra não protege: desfaça-a, confira o endereço e crie outra.
+
+   ```sh
+   placa=$(ip -o -4 addr show up scope global | awk '{print $2}' | grep -vx '<interface>' | head -n 1)
+   sudo curl -m 5 --interface "$placa" http://<servidor>:8766; sudo iptables -nvL OUTPUT
+   ```
+
+2. **A VPN continua livre.** `curl http://<servidor>:8766`, na porta em que ele atende, tem de responder `Não autenticado`. Se der `curl: (7)`, a interface está errada ou sobrou uma regra antiga: desfaça todas e crie outra.
+
+A regra some ao reiniciar: rode o comando de novo antes de abrir os clientes, o worker e o `--watch`, ou grave-a do jeito da sua distribuição. Se o endereço do servidor ou a interface mudar, desfaça-a e crie outra.
+
+Para desfazer, repita o comando com `-D` no lugar de `-I` (`sudo iptables -S OUTPUT` mostra as regras que existem) e, se a gravou, tire-a também de lá.
+
+### No macOS
+
+Não há regra testada para ele. Só deixe os clientes, o worker e o `--watch` abertos com a VPN conectada. Antes de desligá-la, feche-os e espere terminarem os agentes que o worker iniciou (os runs), ou pare-os no painel do servidor: eles continuam depois que o worker fecha. Se a VPN cair sozinha, a chave ainda pode sair.
+
+### O que isso não cobre
+
+- **IPv6 e alguém de dentro da VPN** que assuma o endereço do servidor: só o `https` resolve.
+- **WSL e contêiner no Linux:** o que sai de dentro deles pode não passar pela regra do computador. No WSL, ela pode até barrar a VPN. Ali, use `https`.
+- **Servidor chamado pelo nome:** com a VPN desligada, o nome pode levar a outro lugar. Use o endereço ou `https`.
+- **Proxy:** se o computador usa um (`HTTP_PROXY` ou `http_proxy`), o Claude Code e o `curl` entregam a ele o pedido, com a chave. Ponha o endereço do servidor no `NO_PROXY` e, no Linux e no macOS, também no `no_proxy`.
+- **Rede local no lugar da VPN:** nela nada criptografa a conexão, e quem está na mesma rede pode capturar a chave. E, quando o computador sai dela, aquele endereço pode ser de outro aparelho. Só o `https` resolve.
 
 ## Pasta aberta a outras contas
 

@@ -109,7 +109,7 @@ Antes de ligar, saiba que:
 
 `node src/cli.js --http` atende agentes de fora desta máquina, cada pessoa com a sua chave. Ele só liga depois que você cria a primeira chave com `--new-peer-key <nome>` e a cadastra em `~/.agent-bus/peers.json`. O `--print-config` traz o passo a passo, também para rodar em outra máquina os agentes iniciados.
 
-- **A conexão não é criptografada.** Use só dentro de uma VPN ou atrás de um proxy ou túnel `https` que mantenha o cabeçalho `Host`.
+- **A conexão não é criptografada.** Use atrás de um proxy ou túnel `https` que mantenha o cabeçalho `Host`, ou só dentro de uma VPN. A VPN pede um cuidado a mais: com ela desligada ou, no Windows, com o computador do servidor desligado ou suspenso, a chave ainda pode sair pela internet. Veja [Quando a chave sai fora da VPN](docs/avancado.md#quando-a-chave-sai-fora-da-vpn).
 - **Quem tem uma chave vê os agentes de todos** e pode escrever para qualquer um deles.
 - **Não deixe outra pessoa iniciar agentes na sua conta.** Os termos da Anthropic e do Google não permitem compartilhar a assinatura. Mantenha `allow_start_agent` desligado para chaves de outras pessoas.
 
@@ -154,6 +154,7 @@ Se outra conta do computador consegue ler as conversas ou alterar essa pasta, ou
 2. Tire o agent-bus de cada cliente. No Claude Code: `claude mcp remove --scope user agent-bus`.
 3. Se ligou os avisos, tire os hooks de `~/.claude/settings.json` e `~/.gemini/config/hooks.json`.
 4. Apague `~/.agent-bus`, a pasta do projeto e as pastas que criou para os agentes iniciados.
+5. Se criou a regra de firewall da VPN, apague-a. No Windows, no PowerShell, como administrador: `Remove-NetFirewallRule -Name 'so-pela-vpn'`. No Linux, repita o comando que a criou, com `-D` no lugar de `-I` (`sudo iptables -S OUTPUT` mostra a regra), e, se a gravou, tire-a também de lá.
 
 ## Limites
 
